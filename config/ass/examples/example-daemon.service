@@ -1,0 +1,16 @@
+# Aether System Services example: a long-running service that needs the setup job.
+# Run it in the foreground (do not daemonize/fork away): ASS supervises the
+# process it starts and kills the whole process group when it exits.
+NAME=example-daemon
+DESCRIPTION=Example long-running service
+EXEC=/bin/sh
+ARG=-c
+ARG=while :; do echo "tick from $AETHER_SERVICE ($GREETING)"; sleep 30; done
+ENV=GREETING=hello
+WORKDIR=/
+REQUIRES=example-setup
+RESTART=on-failure
+MAX_RESTARTS=5
+RESTART_DELAY_MS=1000
+STOP_TIMEOUT_MS=3000
+ENABLED=no

@@ -45,3 +45,6 @@ Details, limits and test status: `docs/gui.md`.
 - **Input**: `src/gui/input.{h,c}` rewritten (relative + absolute devices, frame semantics, hotplug, SYN_DROPPED); `wm.c` gained `wm_pointer_to`, buttons 1-3, wheel, click counting, Alt+Tab, Caps Lock, Ctrl+Alt+T, workspace leave/enter fixes; `compositor.c` dispatches the new events and logs window/focus state; `config/gui/aether-session` + `tools/stage-gui-modules.sh` load/stage `hid usbhid hid-generic virtio_input`.
 - **Apps**: `aether-terminal` (`terminal.c`, `term_vt.c`), `aether-files` (`files.c`, `fm_core.c`), `config/apps/{terminal,files}.app`, launcher running-indicator (resolved `/proc/PID/exe`), `config/fstab` devpts.
 - **Build/test**: Makefile (`gui-interactive-test`, `qemu-gui`), `tools/run-qemu-gui.sh`, `tests/gui/qemu_session.py`, `tests/gui/qemu_interactive_test.py`, 223 new GUI unit checks. Existing tests kept; only `qemu_gui_test.py` expectations were adapted (3 launcher apps instead of 1).
+
+## Aether System Services v0.1
+New `src/svc/` (`aether-svcd`, `assctl`), `config/services/ass.conf`, `config/ass/examples/`, tests `test_ass_*`, `integration-ass.sh`, `qemu-ass-test.sh`, Makefile and `build-rootfs.sh` changes, `docs/aether-system-services.md`. Existing init behaviour unchanged.

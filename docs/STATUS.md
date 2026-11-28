@@ -56,3 +56,6 @@ Aether's own `make kernel` path has still never been run. No result below is rea
 - Verified on 1280x800 bochs-drm with QMP input events for all three device types: all four corners reachable exactly, no sticking when leaving a corner, 1:1 relative scale, 8 random absolute targets exact.
 - Terminal (`aether-terminal`, pty + `/bin/sh -i`) and Files (`aether-files`) are QEMU-tested through the launcher; output is verified by decoding the framebuffer and by a SIGUSR1 text dump.
 - **Not tested:** a real physical mouse, a GTK/SDL window with a human at the keyboard (the harness injects the same QEMU input events a front end does; nobody sat at a window), touchpads (deliberately refused), i915 hardware, KVM speed.
+
+## Aether System Services v0.1 (milestone 1)
+unit-tested (252 checks: definition parsing 63, graph/state/restart 31, manager with real processes 158), integration-tested (`tests/integration-ass.sh`, init as PID 1 in a namespace, incl. manager crash recovery), QEMU-tested (`tests/qemu-ass-test.sh`, 14 checks; existing `qemu-boot-test.sh` and `qemu-init-test.sh` still pass with ASS in the image). Not hardware-tested.

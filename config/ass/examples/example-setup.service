@@ -1,0 +1,12 @@
+# Aether System Services example: a one-time setup job (TYPE=oneshot).
+# A oneshot is "done" when it exits 0 (state: exited); services that REQUIRE it
+# start after that. Examples are not installed into images; copy a file to
+# /etc/aether/ass/services/ (the file name must be NAME.service) to use it.
+NAME=example-setup
+DESCRIPTION=Prepare /run/example (oneshot)
+TYPE=oneshot
+EXEC=/bin/sh
+ARG=-c
+ARG=mkdir -p /run/example && echo ready > /run/example/state
+START_TIMEOUT_MS=5000
+ENABLED=no

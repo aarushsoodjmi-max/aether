@@ -6,7 +6,8 @@
 #   ROOT          rootfs directory       (default build/rootfs)
 #   IMAGE         output .cpio.gz        (default build/aether-initramfs.cpio.gz)
 #   INIT_BIN      init binary            (default build/bin/aether-init)
-#   SERVICES_DIR  service .conf files    (default config/services)
+#   SERVICES_DIR  service .conf files    (default config/services)  [Aether Init]
+#   ASS_SERVICES_DIR  *.service files    (default config/ass/services) [Aether System Services]
 #   BUSYBOX       busybox binary         (default build/bin/busybox)
 #   NO_IMAGE=1    only assemble the rootfs directory
 set -euo pipefail
@@ -17,6 +18,7 @@ ROOT="${ROOT:-$PROJECT/build/rootfs}"
 IMAGE="${IMAGE:-$PROJECT/build/aether-initramfs.cpio.gz}"
 INIT_BIN="${INIT_BIN:-$BIN/aether-init}"
 SERVICES_DIR="${SERVICES_DIR:-$PROJECT/config/services}"
+ASS_SERVICES_DIR="${ASS_SERVICES_DIR:-$PROJECT/config/ass/services}"
 BUSYBOX="${BUSYBOX:-$BIN/busybox}"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
@@ -27,7 +29,7 @@ esac
 [[ ${#ROOT} -ge 8 ]] || { echo "refusing short ROOT=$ROOT" >&2; exit 1; }
 
 for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
-         "$BIN/service-status" "$BIN/mkinitramfs" "$BIN/aether-pkg" "$BIN/aether-net" "$BIN/aether-pm"; do
+         "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-pkg" "$BIN/aether-net" "$BIN/aether-pm"; do
     [[ -x "$f" ]] || { echo "missing $f (run 'make' / 'make busybox')" >&2; exit 1; }
 done
 compgen -G "$SERVICES_DIR/*.conf" >/dev/null \
@@ -59,6 +61,14 @@ done
 
 mkdir -p "$ROOT/etc/aether/services"
 cp "$SERVICES_DIR"/*.conf "$ROOT/etc/aether/services/"
+# Aether System Services: definitions (validated before packing, like the init services above).
+mkdir -p "$ROOT/etc/aether/ass/services" "$ROOT/var/lib/aether/ass"
+if compgen -G "$ASS_SERVICES_DIR/*.service" >/dev/null; then
+    cp "$ASS_SERVICES_DIR"/*.service "$ROOT/etc/aether/ass/services/"
+    chmod 0644 "$ROOT"/etc/aether/ass/services/*.service
+fi
+ass_check="$("$BIN/assctl" check "$ROOT/etc/aether/ass/services" 2>&1)" \
+    || { echo "ASS service definitions invalid:" >&2; echo "$ass_check" >&2; exit 1; }
 [[ -f "$PROJECT/config/fstab" ]] && install -m 0644 "$PROJECT/config/fstab" "$ROOT/etc/aether/fstab"
 # Core configuration (system/boot/services/logging .conf): written by aether-config, which creates only
 # files that do not exist (never overwrites), then validated before packing.
@@ -76,6 +86,8 @@ fi
 install -m 0755 "$BIN/service-status" "$ROOT/bin/service-status"
 install -m 0755 "$BIN/heartbeat"      "$ROOT/bin/aether-heartbeat"
 install -m 0755 "$BIN/aetherctl"      "$ROOT/bin/aetherctl"
+install -m 0755 "$BIN/aether-svcd"    "$ROOT/bin/aether-svcd"
+install -m 0755 "$BIN/assctl"         "$ROOT/bin/assctl"
 install -m 0755 "$BIN/aether-config"  "$ROOT/bin/aether-config"
 install -m 0755 "$BIN/aether-pkg"     "$ROOT/bin/aether-pkg"
 install -m 0755 "$BIN/aether-net"     "$ROOT/bin/aether-net"

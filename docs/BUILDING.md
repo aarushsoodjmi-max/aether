@@ -24,3 +24,11 @@ make run  /  tools/run-qemu.sh          # interactive (set INITRD=build/aether-g
 Skipped tests exit 77 (no QEMU/kernel). The QEMU suites use TCG, so allow ~20-60 s each.
 Reproducibility notes: libsodium and the glibc runtime are pinned by SHA-512 (`config/*.lock`); the QEMU/kernel set from `setup-test-env.sh`
 follows the Ubuntu archive and is **not** pinned. The signing key for the dev repository is generated in `build/keys/` and is never put in an image.
+
+## Aether System Services
+
+```
+make ass-unit           # ASS unit tests
+make qemu-ass-test      # QEMU test (private image with test definitions)
+ASS_SERVICES_DIR=dir tools/build-rootfs.sh   # use other *.service definitions (default config/ass/services)
+```

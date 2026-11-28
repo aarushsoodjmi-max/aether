@@ -71,3 +71,7 @@ skipped. At shutdown, after services stop, mounts are undone in reverse order
 Readiness notification, per-service arguments/environment/users, log rotation,
 service control at runtime (start/stop/restart by name), filesystem remounts
 and unmounting at shutdown (the root is an initramfs).
+
+## Aether System Services
+
+Post-boot service lifecycle (dependencies, restart policy, logs, `assctl`) is handled by `aether-svcd`, which init starts as a normal service (`ass.conf`). See `aether-system-services.md`. Init's own services are unchanged.

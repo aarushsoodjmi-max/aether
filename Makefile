@@ -21,10 +21,10 @@ C  := src/core
 export SOURCE_DATE_EPOCH ?= 0
 
 BINS := $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
-        $(B)/mkinitramfs $(B)/aether-pkg $(B)/aether-net $(B)/aether-pm $(GUIBINS)
+        $(B)/mkinitramfs $(B)/aether-pkg $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(GUIBINS)
 
-.PHONY: all test unit integration busybox rootfs initramfs kernel qemu \
-        qemu-test qemu-init-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
+.PHONY: all test unit ass-unit integration busybox rootfs initramfs kernel qemu \
+        qemu-test qemu-init-test qemu-ass-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
         compat-chroot-test compat-qemu-test clean distclean
 all: $(BINS)
 
@@ -44,6 +44,14 @@ $(B)/heartbeat: $(C)/heartbeat.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 $(B)/service-status: $(C)/service_status.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+# --- Aether System Services (src/svc): service manager daemon + client ---
+ASSLIB  := src/svc/ass_util.c src/svc/ass_def.c src/svc/ass_graph.c src/svc/ass_log.c src/svc/ass_mgr.c src/svc/ass_ctl.c
+ASSHDR  := src/svc/ass.h
+$(B)/aether-svcd: src/svc/aether-svcd.c $(ASSLIB) $(ASSHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/svc/aether-svcd.c $(ASSLIB)
+$(B)/assctl: src/svc/assctl.c $(ASSLIB) $(ASSHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/svc/assctl.c $(ASSLIB)
+
 $(B)/mkinitramfs: tools/mkinitramfs.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
@@ -134,7 +142,20 @@ $(T)/test_service_load: tests/test_service_load.c $(C)/service.c $(C)/service_or
 $(T)/test_config: tests/test_config.c $(C)/config.c $(C)/config.h $(C)/service.c $(C)/service_order.c $(C)/service.h | $(T)
 	$(CC) $(CFLAGS) -o $@ tests/test_config.c $(C)/config.c $(C)/service.c $(C)/service_order.c
 
-unit: $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit
+# Aether System Services unit tests (sanitizers; the manager suite runs real processes).
+ASSTEST := $(T)/test_ass_def $(T)/test_ass_graph $(T)/test_ass_mgr
+$(T)/test_ass_%: tests/test_ass_%.c $(ASSLIB) $(ASSHDR) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ $< $(ASSLIB)
+
+ass-unit: $(ASSTEST)
+	$(T)/test_ass_def
+	$(T)/test_ass_graph
+	$(T)/test_ass_mgr
+
+unit: $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
+	$(T)/test_ass_def
+	$(T)/test_ass_graph
+	$(T)/test_ass_mgr
 	$(T)/test_service_order
 	$(T)/test_initlib
 	$(T)/test_service_load
@@ -158,6 +179,7 @@ integration: all $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-
 	tests/test_pkg.sh
 	tests/test_net.sh
 	tests/integration-init.sh
+	tests/integration-ass.sh
 
 test: unit integration pm-test
 
@@ -179,6 +201,10 @@ qemu-test: initramfs
 # QEMU boot test of the C init and of the preserved legacy fallback (needs QEMU + a kernel).
 qemu-init-test: initramfs
 	tests/qemu-init-test.sh
+
+# QEMU test of Aether System Services (aether-svcd managing real services; needs QEMU + a kernel).
+qemu-ass-test: all
+	tests/qemu-ass-test.sh
 
 compat-runtime:
 	tools/fetch-compat-runtime.sh
