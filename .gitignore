@@ -25,3 +25,6 @@ src/kernel/linux-7.2.10/arch/x86/boot/compressed/piggy.o
 __pycache__/
 *.o
 graphify-out/
+
+# Linux kernel source trees are maintained outside this repository.
+/src/kernel/linux-*/

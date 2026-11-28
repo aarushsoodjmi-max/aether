@@ -84,6 +84,10 @@ def run(mode):
             time.sleep(0.5); c = s.cursor()
             ex = (x, y) if x <= W - 12 and y <= H - 16 else None
             check("[ps2] 60 rapid random relative moves end exactly where the sum of deltas says (no drift, no lost events)", c == ex, f"{c} expected {ex}")
+            # The cursor detector intentionally returns None when the sprite is clipped.
+            # We track the exact PS/2 position, so move it back into the visible area first.
+            s.rel(W // 2 + 300 - x, H // 2 + 200 - y)
+            time.sleep(0.3)
         else:
             rnd = random.Random(3); good = True; seen = []
             for _ in range(8):
