@@ -20,19 +20,19 @@ C  := src/core
 # Reproducible: no timestamps embedded by this build.
 export SOURCE_DATE_EPOCH ?= 0
 
-BINS := $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
+BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
         $(B)/mkinitramfs $(B)/aether-pkg $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(GUIBINS)
 
 .PHONY: all test unit ass-unit integration busybox rootfs initramfs kernel qemu \
-        qemu-test qemu-init-test qemu-ass-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
+        qemu-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
         compat-chroot-test compat-qemu-test clean distclean
 all: $(BINS)
 
 $(B) $(T):
 	mkdir -p $@
 
-INITSRC := $(C)/init.c $(C)/initlib.c $(C)/service.c $(C)/service_order.c $(C)/config.c
-INITHDR := $(C)/initlib.h $(C)/service.h $(C)/config.h
+INITSRC := $(C)/init.c $(C)/initlib.c $(C)/service.c $(C)/service_order.c $(C)/config.c $(C)/alog.c $(C)/bootstate.c
+INITHDR := $(C)/initlib.h $(C)/service.h $(C)/config.h $(C)/alog.h $(C)/bootstate.h
 
 $(B)/aether-init: $(INITSRC) $(INITHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(INITSRC)
@@ -45,12 +45,18 @@ $(B)/heartbeat: $(C)/heartbeat.c | $(B)
 $(B)/service-status: $(C)/service_status.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 # --- Aether System Services (src/svc): service manager daemon + client ---
+ASSCORE := src/core/config.c
 ASSLIB  := src/svc/ass_util.c src/svc/ass_def.c src/svc/ass_graph.c src/svc/ass_log.c src/svc/ass_mgr.c src/svc/ass_ctl.c
 ASSHDR  := src/svc/ass.h
-$(B)/aether-svcd: src/svc/aether-svcd.c $(ASSLIB) $(ASSHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/svc/aether-svcd.c $(ASSLIB)
+$(B)/aether-svcd: src/svc/aether-svcd.c $(ASSLIB) $(ASSCORE) $(ASSHDR) src/core/config.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/svc/aether-svcd.c $(ASSLIB) $(ASSCORE)
 $(B)/assctl: src/svc/assctl.c $(ASSLIB) $(ASSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/svc/assctl.c $(ASSLIB)
+
+# Unified administration CLI (docs/cli.md)
+CLISRC  := src/cli/aether.c src/hw/hw.c src/core/config.c src/core/config_edit.c src/core/service.c src/core/service_order.c $(ASSLIB)
+$(B)/aether: $(CLISRC) src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw -o $@ $(CLISRC)
 
 $(B)/mkinitramfs: tools/mkinitramfs.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
@@ -130,6 +136,10 @@ $(T)/aether-init-test-emerg: $(INITSRC) $(INITHDR) | $(T)
 	$(CC) $(CFLAGS) $(LDFLAGS) -DAETHER_TEST -DAETHER_FORCE_EMERGENCY \
 	    -DAETHER_RECOVERY_SHELL='"/bin/console-term"' -DAETHER_GRACE_MS=700 -o $@ $(INITSRC)
 
+# Test variant whose recovery shell is a scriptable helper (rescue-target scenarios).
+$(T)/aether-init-test-rescue: $(INITSRC) $(INITHDR) | $(T)
+	$(CC) $(CFLAGS) $(LDFLAGS) -DAETHER_TEST -DAETHER_RECOVERY_SHELL='"/bin/rescue-shell"' -DAETHER_GRACE_MS=700 -o $@ $(INITSRC)
+
 # Host unit tests of the PID 1-independent init helpers (no PID 1, no QEMU).
 $(T)/test_initlib: tests/test_initlib.c $(C)/initlib.c $(C)/initlib.h | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_initlib.c $(C)/initlib.c
@@ -138,6 +148,15 @@ $(T)/test_service_order: tests/test_service_order.c $(C)/service_order.c $(C)/se
 	$(CC) $(CFLAGS) -o $@ tests/test_service_order.c $(C)/service_order.c
 $(T)/test_service_load: tests/test_service_load.c $(C)/service.c $(C)/service_order.c $(C)/service.h | $(T)
 	$(CC) $(CFLAGS) -o $@ tests/test_service_load.c $(C)/service.c $(C)/service_order.c
+
+$(T)/test_alog: tests/test_alog.c $(C)/alog.c $(C)/alog.h $(C)/config.h | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_alog.c $(C)/alog.c
+$(T)/test_bootstate: tests/test_bootstate.c $(C)/bootstate.c $(C)/bootstate.h $(C)/config.c $(C)/config.h | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_bootstate.c $(C)/bootstate.c $(C)/config.c
+$(T)/test_config_edit: tests/test_config_edit.c $(C)/config_edit.c $(C)/config.c $(C)/config.h | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_config_edit.c $(C)/config_edit.c $(C)/config.c
+$(T)/test_hw: tests/test_hw.c src/hw/hw.c src/hw/hw.h | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -Isrc/hw -o $@ tests/test_hw.c src/hw/hw.c
 
 $(T)/test_config: tests/test_config.c $(C)/config.c $(C)/config.h $(C)/service.c $(C)/service_order.c $(C)/service.h | $(T)
 	$(CC) $(CFLAGS) -o $@ tests/test_config.c $(C)/config.c $(C)/service.c $(C)/service_order.c
@@ -152,7 +171,12 @@ ass-unit: $(ASSTEST)
 	$(T)/test_ass_graph
 	$(T)/test_ass_mgr
 
-unit: $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
+NEWTEST := $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw
+unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
+	$(T)/test_alog
+	$(T)/test_bootstate
+	$(T)/test_config_edit
+	$(T)/test_hw
 	$(T)/test_ass_def
 	$(T)/test_ass_graph
 	$(T)/test_ass_mgr
@@ -173,13 +197,14 @@ $(T)/test_pm_unit: tests/test_pm_unit.c $(PMSRC) $(PMHDR) $(SODIUM) | $(T)
 pm-test: $(B)/aether-pm
 	tests/test_pm.sh
 
-integration: all $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-init-test-emerg
+integration: all $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-init-test-emerg $(T)/aether-init-test-rescue
 	tests/test_config_cli.sh
 	tests/test_mkinitramfs.sh
 	tests/test_pkg.sh
 	tests/test_net.sh
 	tests/integration-init.sh
 	tests/integration-ass.sh
+	bash tests/integration-core.sh
 
 test: unit integration pm-test
 
@@ -205,6 +230,10 @@ qemu-init-test: initramfs
 # QEMU test of Aether System Services (aether-svcd managing real services; needs QEMU + a kernel).
 qemu-ass-test: all
 	tests/qemu-ass-test.sh
+
+# QEMU test of Aether Core v0.2 (boot targets, ASS services, hardware discovery, aether CLI, rescue).
+qemu-core-test: all
+	bash tests/qemu-core-test.sh
 
 compat-runtime:
 	tools/fetch-compat-runtime.sh

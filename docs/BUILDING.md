@@ -11,6 +11,7 @@ make                                    # all binaries (fetches pinned libsodium
 make busybox                            # pinned BusyBox 1.37.0 (needed by integration tests / images)
 make test                               # unit (core + PM + GUI, sanitizers) + integration + PM integration   -> exits 0
 make qemu-test                          # base image boots, services start, clean poweroff
+make qemu-core-test                     # Core v0.2: targets, ASS services, device discovery, aether CLI, rescue (QEMU)
 
 make compat-initramfs                   # glibc runtime + test programs as signed .aether packages, installed with aether-pm
 tests/compat/chroot-test.sh             # ELF-compat suite in a chroot (host kernel)

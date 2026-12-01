@@ -26,7 +26,23 @@ typedef struct {
     long long started_ms;     /* CLOCK_MONOTONIC time of last start */
     long long restart_at_ms;  /* >0: restart pending at this time */
     int manual_stop;          /* stopped by the operator: do not restart */
+    int wanted_by;            /* SERVICE_TARGET_*: first boot target that starts it (0 = default) */
 } AetherService;
+
+/* Boot target levels (docs/boot-lifecycle.md). A service is started when
+ * wanted_by <= the level of the selected target. WANTED_BY is optional in the
+ * file; absent means multi-user. */
+#define SERVICE_TARGET_RESCUE      0
+#define SERVICE_TARGET_MULTI_USER  1
+#define SERVICE_TARGET_GRAPHICAL   2
+
+/* "rescue" | "multi-user" | "graphical" -> level, or -1. */
+int service_target_level(const char *name);
+
+/* File that receives the stdout/stderr of non-interactive services (default
+ * /var/log/aether.log). Init sets it from logging.conf. If the file cannot be
+ * opened in the child the output goes to /dev/null instead of failing the start. */
+void service_set_log_file(const char *path);
 
 /* Load and validate one service file. On failure *service is untouched. */
 int service_load(const char *path, AetherService *service);

@@ -64,7 +64,24 @@ typedef struct {
     long       stop_timeout_ms;          /* SIGTERM -> SIGKILL */
     long       start_grace_ms;           /* simple: Starting -> Running after this */
     long       start_timeout_ms;         /* oneshot: maximum run time */
+    int        wanted_by;                /* AssTarget: first boot target that starts it */
 } AssDef;
+
+/* ------------------------------------------------------------ boot targets
+ * Init selects the boot target (docs/boot-lifecycle.md) and tells ASS through
+ * /run/aether/boot-target. A target is a level: a service is scheduled at boot
+ * when it is enabled and its WANTED_BY level <= the boot target level.
+ * ASS_TARGET_ANY (0) means "no target given": everything enabled starts. */
+typedef enum {
+    ASS_TARGET_ANY = 0,
+    ASS_TARGET_RESCUE,        /* nothing is scheduled at boot */
+    ASS_TARGET_MULTI_USER,    /* WANTED_BY=multi-user (the default) */
+    ASS_TARGET_GRAPHICAL      /* WANTED_BY=graphical + multi-user */
+} AssTarget;
+
+/* "rescue" | "multi-user" | "graphical" -> AssTarget, or -1. */
+int         ass_target_parse(const char *name);
+const char *ass_target_name(int target);
 
 /* Parse and validate one definition from text. `origin` is used in messages.
  * 0 on success; -1 on failure with "origin:line: message" in err. *out is
@@ -207,9 +224,11 @@ typedef struct {
     int         reap_all;       /* daemon: also reap re-parented strays */
     long        shutdown_ms;    /* total budget for an orderly shutdown */
     size_t      log_max_bytes;  /* 0 = default 256 KiB */
+    int         target;         /* AssTarget; 0 = ASS_TARGET_ANY (start every enabled service) */
 } AssConfig;
 
 #define ASS_SHUTDOWN_DEFAULT_MS 4000
+#define AETHER_RUN_TARGET_FILE  "/run/aether/boot-target"   /* written by init */
 #define ASS_KILL_WAIT_MS        2000   /* after SIGKILL before giving up */
 
 typedef struct AssManager AssManager;
@@ -258,7 +277,21 @@ typedef struct {
     int      ndeps;
     char     deps[ASS_DEPS_MAX][ASS_NAME_MAX + 1];
     char     reason[200];         /* diagnostic: why failed / what it waits for */
+    int      wanted_by;           /* AssTarget */
 } AssStatus;
+
+/* Overall health of the services that matter for the boot target. */
+typedef enum { ASS_HEALTH_OK = 0, ASS_HEALTH_DEGRADED } AssHealthState;
+typedef struct {
+    AssHealthState state;
+    int target;                   /* AssTarget the manager was started with */
+    int total, running, exited, inactive, pending, stopping, failed, unusable;
+    char failed_names[512];       /* comma-separated: failed + unusable services */
+} AssHealth;
+/* ok = no enabled service is failed or unusable. A disabled or off-target
+ * service that failed is not counted: nobody asked for it. */
+void ass_mgr_health(const AssManager *m, AssHealth *out);
+int  ass_mgr_target(const AssManager *m);
 
 int    ass_mgr_status(const AssManager *m, int idx, AssStatus *out);
 size_t ass_mgr_recent_output(const AssManager *m, int idx, int n, char *buf, size_t sz);

@@ -59,3 +59,20 @@ Aether's own `make kernel` path has still never been run. No result below is rea
 
 ## Aether System Services v0.1 (milestone 1)
 unit-tested (252 checks: definition parsing 63, graph/state/restart 31, manager with real processes 158), integration-tested (`tests/integration-ass.sh`, init as PID 1 in a namespace, incl. manager crash recovery), QEMU-tested (`tests/qemu-ass-test.sh`, 14 checks; existing `qemu-boot-test.sh` and `qemu-init-test.sh` still pass with ASS in the image). Not hardware-tested.
+
+## Aether Core v0.2 (integrated system infrastructure)
+Evidence as run in this session; see `core-v0.2.md`.
+
+| Capability | implemented | compiled | unit | integration | QEMU | hardware |
+|---|---|---|---|---|---|---|
+| Boot targets, boot stages/status, boot log, runtime dirs | yes | yes | yes | yes (47 checks) | yes (25 checks) | no |
+| ASS `WANTED_BY`, health | yes | yes | yes | yes | yes | no |
+| Logging library (`alog`) with rotation | yes | yes | yes | yes | yes | no |
+| Config `set`/`backup`/`restore`/`validate` | yes | yes | yes | yes | validate only | no |
+| Hardware discovery (`src/hw`) | yes | yes | yes (fake trees) | yes | yes (real kernel) | no |
+| `aether` CLI | yes | yes | - | yes | yes | no |
+| Rootfs integration, reproducible initramfs | yes | n/a | - | yes | yes | no |
+
+Regression: `make unit`, `make integration`, `qemu-test`, `qemu-init-test`, `qemu-ass-test` pass; headless GUI 392/392; a `GUI=1` rootfs builds, validates and selects the graphical target. Not run in this session: the full-desktop QEMU suites and compat/PM QEMU suites.
+
+Deferred: user/session config defaults, hardware preferences, network defaults config, ASS definition reload, migrating init services into ASS, unified ASS/alog backend, hotplug tracking. Blocked: nothing; real-hardware evidence is absent.

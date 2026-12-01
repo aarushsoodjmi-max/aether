@@ -47,13 +47,25 @@
 #include "service.h"
 #include "config.h"
 #include "initlib.h"
+#include "alog.h"
+#include "bootstate.h"
 
 #ifndef AETHER_SERVICE_DIR
 #define AETHER_SERVICE_DIR "/etc/aether/services"
 #endif
 #ifndef AETHER_GRACE_MS
 #define AETHER_GRACE_MS 5000       /* SIGTERM -> SIGKILL grace per service */
+#define AINIT_GRACE_FROM_CONFIG 1  /* services.conf STOP_GRACE_MS applies (tests pin the macro) */
 #endif
+#ifndef AETHER_BOOT_LOG
+#define AETHER_BOOT_LOG "/var/log/aether/boot.log"
+#endif
+#ifndef AETHER_CMDLINE
+#define AETHER_CMDLINE "/proc/cmdline"
+#endif
+static long long grace_ms = AETHER_GRACE_MS;   /* SIGTERM -> SIGKILL, from services.conf unless pinned */
+static Alog blog;                              /* init's boot log: /var/log/aether/boot.log */
+#define BLOG(level, ...) alog(&blog, (level), __VA_ARGS__)
 #ifndef AETHER_CTL_SOCK
 #define AETHER_CTL_SOCK "/run/aether.sock"
 #endif
@@ -98,7 +110,7 @@ static void remove_pidfile(const AetherService *s)
 /* Wait for one specific child; escalate to SIGKILL after the grace period. */
 static void stop_service(AetherService *s)
 {
-    long long deadline = service_now_ms() + AETHER_GRACE_MS;
+    long long deadline = service_now_ms() + grace_ms;
     int killed = 0;
 
     kill(-s->pid, SIGTERM);
@@ -243,10 +255,34 @@ static void unmount_all(void)
     fflush(stdout);
 }
 
+static long long boot_ms(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0)
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static AetherBootState bstate;     /* what init reports in /run/aether/boot-status */
+
+static void stage(const char *name, int ok, const char *why)
+{
+    aether_boot_stage(&bstate, name, ok, boot_ms(), why);
+    if (!ok)
+        BLOG(AETHER_LOG_ERROR, "stage %s FAILED: %s", name, why ? why : "");
+    else
+        BLOG(AETHER_LOG_INFO, "stage %s", name);
+    (void)aether_boot_state_write(&bstate, "");   /* best effort: never blocks the boot */
+}
+
 static void shutdown_system(AetherService *services, int count, int action)
 {
     printf("Aether: %s\n", action == ACT_REBOOT ? "rebooting" : "powering off");
     fflush(stdout);
+    BLOG(AETHER_LOG_INFO, "%s requested; stopping %d service(s) in reverse order",
+         action == ACT_REBOOT ? "reboot" : "poweroff", count);
+    stage(action == ACT_REBOOT ? "shutdown-reboot" : "shutdown-poweroff", 1, NULL);
 
     unlink(AETHER_CTL_SOCK);
 
@@ -490,6 +526,8 @@ static const char *state_of(const AetherService *s)
         return "restarting";
     if (s->manual_stop)
         return "stopped";
+    if (s->started_ms == 0)
+        return "inactive";        /* never started: not part of the boot target, or blocked */
     return "exited";
 }
 
@@ -594,15 +632,20 @@ int main(void)
     sigset_t set;
 
     int boot_critical;
+    long long t_mounts_done, t_config_done;
+    int boot_level = SERVICE_TARGET_MULTI_USER;   /* level of the selected boot target */
 
     if (getpid() != 1) {
         fprintf(stderr, "aether-init: must run as PID 1\n");
         return 1;
     }
+    aether_boot_state_init(&bstate, "multi-user", AETHER_TSRC_DEFAULT);
+    alog_init(&blog, "init", AETHER_LOG_INFO);
 
     init_console(0);                 /* use what the kernel/initramfs gave us */
     boot_critical = init_boot_filesystems();
     init_console(1);                 /* /dev is up now: finish stdio setup */
+    t_mounts_done = boot_ms();
 
     /* Core configuration. Never fatal: missing or invalid files leave the
      * built-in defaults, which equal the previous hard-coded behaviour. */
@@ -611,6 +654,11 @@ int main(void)
 
     aether_config_load(AETHER_CONFIG_DIR, &config, &config_report);
     aether_config_print_issues(stderr, &config_report, "Aether: ");
+    t_config_done = boot_ms();
+#ifdef AINIT_GRACE_FROM_CONFIG
+    grace_ms = config.services.stop_grace_ms;
+#endif
+    blog.level = config.logging.level;
 
     if (sethostname(config.system.hostname, strlen(config.system.hostname)) != 0)
         fprintf(stderr, "Aether: sethostname failed: %s\n", strerror(errno));
@@ -663,12 +711,82 @@ int main(void)
         printf("Aether: init: boot DEGRADED (%d critical failure(s))\n", boot_critical);
     fflush(stdout);
 
+    /* ---- boot lifecycle (docs/boot-lifecycle.md) ----
+     * Runtime directories, logs, boot target. Every step is best effort: a
+     * failure marks the boot degraded and is reported, it never stops it. */
+    {
+        char bad[64] = "", cmdline[1024] = "", target[16];
+        int nbad, cmd_bad = 0;
+        AetherTargetSource src;
+
+        nbad = aether_runtime_dirs_ensure("", bad, sizeof(bad));
+        if (nbad > 0)
+            fprintf(stderr, "Aether: init: cannot create runtime directory %s (%d failure(s))\n", bad, nbad);
+
+        /* rotate before anything is written, then open init's own boot log */
+        alog_rotate(config.logging.file, (long long)config.logging.max_size_kb * 1024, config.logging.rotate_keep);
+        alog_rotate(AETHER_BOOT_LOG, (long long)config.logging.max_size_kb * 1024, config.logging.rotate_keep);
+        if (alog_open_file(&blog, AETHER_BOOT_LOG) != 0)
+            fprintf(stderr, "Aether: init: boot log %s unavailable: %s\n", AETHER_BOOT_LOG, strerror(errno));
+        service_set_log_file(config.logging.file);
+        {   /* the service log's directory must exist or every service output is lost */
+            char dir[AETHER_LOGFILE_MAX + 1], *sl;
+
+            snprintf(dir, sizeof(dir), "%s", config.logging.file);
+            sl = strrchr(dir, '/');
+            if (sl && sl != dir) {
+                *sl = '\0';
+                (void)ainit_mkdir_p(dir, 0755);
+            }
+        }
+
+#ifdef AETHER_TEST
+        {   /* tests must not read the host's command line */
+            const char *c = getenv("AETHER_TEST_CMDLINE");
+
+            snprintf(cmdline, sizeof(cmdline), "%s", c ? c : "");
+        }
+#else
+        {
+            FILE *cf = fopen(AETHER_CMDLINE, "r");
+
+            if (cf) {
+                if (!fgets(cmdline, sizeof(cmdline), cf))
+                    cmdline[0] = '\0';
+                fclose(cf);
+            }
+        }
+#endif
+        aether_select_target(cmdline, config.boot.target, target, sizeof(target), &src, &cmd_bad);
+        if (cmd_bad)
+            fprintf(stderr, "Aether: init: ignoring invalid kernel option aether.target "
+                    "(expected rescue, multi-user or graphical)\n");
+        aether_boot_state_init(&bstate, target, src);
+        boot_level = service_target_level(target);
+        if (boot_level < 0)
+            boot_level = SERVICE_TARGET_MULTI_USER;
+        printf("Aether: boot target: %s (%s)\n", target, aether_target_source_name(src));
+        fflush(stdout);
+        BLOG(AETHER_LOG_INFO, "boot target %s (from %s); stop grace %lld ms", target,
+             aether_target_source_name(src), grace_ms);
+
+        aether_boot_stage(&bstate, "early-mounts", boot_critical == 0, t_mounts_done,
+                          "essential filesystem missing");
+        aether_boot_stage(&bstate, "config", config_report.issue_count == 0, t_config_done,
+                          "configuration problems (see boot log)");
+        stage("runtime-dirs", nbad == 0, bad);
+        if (config_report.issue_count > 0)
+            BLOG(AETHER_LOG_WARN, "%d configuration problem(s); defaults kept for those settings",
+                 config_report.issue_count);
+    }
+
     AetherService services[MAX_SERVICES];
     memset(services, 0, sizeof(services));
     int console_index = -1, rejected = 0;
     int count = service_load_dir(AETHER_SERVICE_DIR, services, MAX_SERVICES,
                                  &console_index, &rejected);
     int recovery_mode = 0;
+    int planned_recovery = 0;      /* rescue target: the recovery shell is intended, not a fault */
 
     if (count < 0)
         count = 0;
@@ -680,6 +798,16 @@ int main(void)
                 "missing; starting recovery shell only\n");
         enter_recovery_only(services, &count, &console_index);
         recovery_mode = 1;
+        planned_recovery = 0;
+    }
+
+    if (boot_level == SERVICE_TARGET_RESCUE && boot_critical == 0) {
+        /* rescue: the console becomes the recovery shell; only the service
+         * manager is started besides it (see the start loop). */
+        printf("Aether: boot target rescue: starting recovery shell\n");
+        install_recovery(services, &count, &console_index);
+        recovery_mode = 1;
+        planned_recovery = 1;
     }
 
     if (count == 0 || console_index < 0) {
@@ -687,6 +815,7 @@ int main(void)
         /* Keep the other services; add a recovery shell as console. */
         install_recovery(services, &count, &console_index);
         recovery_mode = 1;
+        planned_recovery = 0;
     }
 
     if (service_order(services, count, &console_index) < 0) {
@@ -697,13 +826,34 @@ int main(void)
         console_index = -1;
         install_recovery(services, &count, &console_index);
         recovery_mode = 1;
+        planned_recovery = 0;
         service_order(services, count, &console_index);
     }
 
+    stage("services-load", rejected == 0 && (!recovery_mode || planned_recovery),
+          rejected ? "service definition(s) rejected" : "recovery mode");
+
     int started[MAX_SERVICES] = {0};
+    int start_failures = 0;
 
     for (int i = 0; i < count; i++) {
         int blocked = 0;
+
+        /* Boot target filter. The console/recovery shell always starts. In
+         * rescue only "ass" starts, so the system stays manageable. */
+        if (i != console_index) {
+            int skip = services[i].wanted_by > boot_level;
+
+            if (boot_level == SERVICE_TARGET_RESCUE)      /* only the service manager */
+                skip = strcmp(services[i].name, "ass") != 0;
+            if (skip) {
+                printf("Aether: not starting %s: not part of boot target %s\n",
+                       services[i].name, bstate.target);
+                BLOG(AETHER_LOG_INFO, "not starting %s: not part of target %s",
+                     services[i].name, bstate.target);
+                continue;
+            }
+        }
 
         for (int d = 0; d < services[i].dependency_count; d++) {
             for (int j = 0; j < i; j++) {
@@ -724,6 +874,8 @@ int main(void)
 
         if (service_start(&services[i]) < 0) {
             fprintf(stderr, "Aether: failed to start %s\n", services[i].name);
+            BLOG(AETHER_LOG_ERROR, "failed to start %s", services[i].name);
+            start_failures++;
 
             if (i == console_index) {
                 set_recovery(&services[i]);
@@ -739,6 +891,9 @@ int main(void)
         }
         started[i] = 1;
     }
+
+    stage("services-start", start_failures == 0, "a service failed to start");
+    stage("up", 1, NULL);
 
     int lfd = ctl_listen();
     int action = ACT_NONE;
@@ -804,12 +959,16 @@ int main(void)
             s->pid = -1;
             remove_pidfile(s);
 
-            if (WIFEXITED(status))
+            if (WIFEXITED(status)) {
                 printf("Aether: %s exited with status %d.\n", s->name,
                        WEXITSTATUS(status));
-            else if (WIFSIGNALED(status))
+                BLOG(WEXITSTATUS(status) ? AETHER_LOG_WARN : AETHER_LOG_INFO,
+                     "%s exited with status %d", s->name, WEXITSTATUS(status));
+            } else if (WIFSIGNALED(status)) {
                 printf("Aether: %s killed by signal %d.\n", s->name,
                        WTERMSIG(status));
+                BLOG(AETHER_LOG_WARN, "%s killed by signal %d", s->name, WTERMSIG(status));
+            }
             fflush(stdout);
 
             if (index == console_index && recovery_mode) {
@@ -835,6 +994,10 @@ int main(void)
 
             printf("Aether: %s stopped; restart limit reached.\n", s->name);
             fflush(stdout);
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+                BLOG(AETHER_LOG_INFO, "%s finished and is not restarted", s->name);
+            else
+                BLOG(AETHER_LOG_ERROR, "%s stopped; restart limit reached", s->name);
 
             if (index == console_index) {
                 puts("Aether: entering recovery shell.");

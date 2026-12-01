@@ -71,9 +71,9 @@ echo "T:status-stopped"; /bin/aetherctl status termlog
 echo "T:stop-again"; /bin/aetherctl stop termlog 2>&1; echo "RC=$?"
 sleep 2
 echo "T:status-after-wait"; /bin/aetherctl status termlog
-echo "T:start"; /bin/aetherctl start termlog
+echo "T:start"; /bin/aetherctl start termlog; sleep 1   # let the service install its TERM trap before the next control step
 echo "T:start-again"; /bin/aetherctl start termlog 2>&1
-echo "T:restart"; /bin/aetherctl restart termlog
+echo "T:restart"; /bin/aetherctl restart termlog; sleep 1
 echo "T:unknown"; /bin/aetherctl start nosuch 2>&1; echo "RC=$?"
 echo "T:console"; /bin/aetherctl stop console 2>&1
 echo "T:badcmd"; /bin/aetherctl status 2>&1; echo "RC=$?"
@@ -163,7 +163,7 @@ has "$OUT" "error: refusing to stop the console service" && ok "console cannot b
 [[ $(grep -c '^RC=1$' <<<"$OUT") -eq 2 && $(grep -c '^RC=2$' <<<"$OUT") -eq 1 ]] \
     && ok "errors exit 1, usage errors exit 2" || bad "error exit codes"
 [[ $(count "$LOG" "-up") -eq 3 && $(count "$LOG" "-got-term") -eq 3 ]] && ok "start/stop/restart really run and signal the service" \
-    || bad "service lifecycle (up=$(count "$LOG" -up) term=$(count "$LOG" -got-term))"
+    || { bad "service lifecycle (up=$(count "$LOG" -up) term=$(count "$LOG" -got-term))"; echo "$LOG"; echo "$OUT" | tail -40; }
 [[ $RC -eq 0 ]] && has "$OUT" "AETHER-TEST: poweroff" && ok "clean poweroff after control session" || bad "poweroff after control"
 
 # ---- 2c. fstab: mount at boot, options, failures tolerated, unmount at shutdown ----

@@ -35,6 +35,7 @@
 #define AETHER_HOSTNAME_MAX     63
 #define AETHER_SYSNAME_MAX      64
 #define AETHER_LOGFILE_MAX      127
+#define AETHER_TARGET_MAX       15
 #define AETHER_CONFIG_FILE_MAX  65536   /* larger files are ignored */
 #define AETHER_CONFIG_LINE_MAX  255     /* longer lines are ignored */
 #define AETHER_CONFIG_ISSUES_MAX 32     /* issues kept in a report */
@@ -62,6 +63,7 @@ typedef struct {
 typedef struct {
     int banner;        /* print the boot banner */
     int mount_fstab;   /* mount /etc/aether/fstab */
+    char target[AETHER_TARGET_MAX + 1];   /* rescue | multi-user | graphical */
 } AetherBootConfig;
 
 typedef struct {
@@ -75,6 +77,7 @@ typedef struct {
     AetherLogLevel level;
     int max_size_kb;            /* 0 = no size limit */
     int rotate_keep;            /* rotated files kept, 0..20 */
+    int service_max_size_kb;    /* per-service ASS log rotation size, 16..65536 */
 } AetherLoggingConfig;
 
 typedef struct {
@@ -131,6 +134,8 @@ int aether_config_valid_hostname(const char *s);
 int aether_config_valid_system_name(const char *s);
 int aether_config_valid_log_file(const char *s);
 
+int aether_config_valid_target(const char *s);        /* rescue|multi-user|graphical */
+
 const char *aether_config_section_name(int section);  /* "system" */
 const char *aether_config_section_file(int section);  /* "system.conf" */
 
@@ -163,5 +168,36 @@ enum {
  */
 int aether_config_install_defaults(const char *dir,
                                    int result[AETHER_SECTION_COUNT]);
+
+/* ------------------------------------------------------------------ editing
+ * Implemented in config_edit.c (not linked into init: PID 1 only reads).
+ *
+ * All writes are atomic (temporary file in the same directory, fsync, rename,
+ * fsync of the directory): a crash leaves either the old or the new file.
+ * Nothing is ever deleted: replaced files are kept as NAME.bak (set) or
+ * NAME.pre-restore (restore). Errors are returned as text in err.
+ */
+
+/* Set one value, e.g. "boot.target" = "graphical". The value is validated with
+ * the same rules as loading before anything is written. The existing line is
+ * replaced in place (comments and other lines are preserved); a missing key is
+ * appended; a missing file is created from the commented defaults first. The
+ * previous file is kept as NAME.bak. A file that cannot be read safely (symlink,
+ * not regular, NUL byte, too large) is refused: use restore.
+ * Returns 0 changed, 1 already had that value (nothing written), -1 error. */
+int aether_config_set(const char *dir, const char *name, const char *value,
+                      char *err, size_t errsz);
+
+/* Copy every existing section file of dir into backup_dir (created, one level).
+ * Returns the number of files saved, or -1 on error. */
+int aether_config_backup(const char *dir, const char *backup_dir,
+                         char *err, size_t errsz);
+
+/* Restore the section files found in backup_dir into dir. Each backup file must
+ * be readable and free of NUL bytes; the current file (if any) is first moved
+ * to NAME.pre-restore. Returns the number restored, or -1 on error (a failed
+ * restore leaves the files that were not yet replaced untouched). */
+int aether_config_restore(const char *dir, const char *backup_dir,
+                          char *err, size_t errsz);
 
 #endif

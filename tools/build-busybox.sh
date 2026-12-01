@@ -10,7 +10,8 @@ OBJ="$PROJECT/build/busybox-obj"
 OUT="$PROJECT/build/bin/busybox"
 JOBS="${JOBS:-$(nproc)}"
 
-( cd "$PROJECT/src/packages" && sha256sum -c "$PROJECT/checksums/sources.sha256" >/dev/null ) \
+# Only the BusyBox line: the kernel tarball is listed too but is externally managed and absent here.
+( cd "$PROJECT/src/packages" && grep ' busybox-' "$PROJECT/checksums/sources.sha256" | sha256sum -c - >/dev/null ) \
     || { echo "BusyBox tarball checksum mismatch" >&2; exit 1; }
 
 # Re-extract from the verified tarball if the source tree is missing.

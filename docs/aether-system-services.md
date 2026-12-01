@@ -29,6 +29,7 @@ Files must be owned by root (or the manager's uid) and not group/world writable.
 | `ENV` | - | repeatable `KEY=VALUE`; the environment is otherwise cleared (`PATH`, `AETHER_SERVICE` are set) |
 | `WORKDIR`, `USER`, `GROUP` | - | chdir; privileges dropped via setgroups/setgid/setuid (own `/etc/passwd` parser, no NSS) |
 | `TYPE` | `simple` | `simple`: Running after `START_GRACE_MS`; `oneshot`: exit 0 = Exited, satisfies dependents |
+| `WANTED_BY` | `multi-user` | `multi-user` or `graphical`: the lowest boot target that starts it (`rescue` is rejected) |
 | `ENABLED` | `yes` | start with the manager; overridden persistently by `assctl enable/disable` |
 | `REQUIRES` | - | comma-separated service names |
 | `RESTART` | `on-failure` | `never`, `on-failure`, `always` |
@@ -106,3 +107,7 @@ make qemu-ass-test      # real kernel in QEMU (needs QEMU and a kernel)
 
 Definition owner/mode check; 0600 socket plus `SO_PEERCRED`; cleared environment; sanitised logs; privilege drop via
 `USER`/`GROUP`; no NSS. Root-by-default for the system instance; any root-owned definition runs as root.
+
+## Boot targets and health (Core v0.2)
+
+`aether-svcd` reads `/run/aether/boot-target` (override: `--target`, `--target-file`). A service whose `WANTED_BY` is above the target is not scheduled (event `not scheduled: ...`); no file means everything enabled starts. `assctl health` prints `health: ok|degraded`, the target, state counts and `attention:` names (enabled, in-target services that are failed or unusable). In the system instance, shutdown grace and per-service log size come from the core configuration. See `core-v0.2.md`.

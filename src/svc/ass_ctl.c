@@ -66,6 +66,7 @@ static void print_status(Out *o, const AssManager *m, int idx)
     }
     put(o, "  enabled: %s%s\n", st.enabled ? "yes" : "no",
         st.enabled_overridden ? " (changed by operator)" : " (default)");
+    put(o, "  wanted-by: %s\n", ass_target_name(st.wanted_by));
     put(o, "  restarts: %d/%d\n", st.restarts, st.max_restarts);
     if (st.last_signal)
         put(o, "  last exit: killed by signal %d (%s)\n", st.last_signal,
@@ -136,6 +137,20 @@ int ass_ctl_execute(AssManager *m, const char *request, char *reply, size_t sz)
                 st.state == ASS_FAILED || !st.valid ? " reason: " : "",
                 st.state == ASS_FAILED || !st.valid ? st.reason : "");
         }
+        return 0;
+    }
+    if (strcmp(verb, "health") == 0 && !arg) {
+        AssHealth h;
+
+        ass_mgr_health(m, &h);
+        put(&o, "health: %s\n", h.state == ASS_HEALTH_OK ? "ok" : "degraded");
+        put(&o, "target: %s\n", ass_target_name(h.target));
+        put(&o, "services: %d total, %d running, %d exited, %d inactive, "
+                "%d pending, %d stopping, %d failed, %d unusable\n",
+            h.total, h.running, h.exited, h.inactive, h.pending, h.stopping,
+            h.failed, h.unusable);
+        if (h.failed_names[0])
+            put(&o, "attention: %s\n", h.failed_names);
         return 0;
     }
     if (strcmp(verb, "events") == 0 && !arg2) {

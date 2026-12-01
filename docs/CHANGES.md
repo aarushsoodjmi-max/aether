@@ -48,3 +48,12 @@ Details, limits and test status: `docs/gui.md`.
 
 ## Aether System Services v0.1
 New `src/svc/` (`aether-svcd`, `assctl`), `config/services/ass.conf`, `config/ass/examples/`, tests `test_ass_*`, `integration-ass.sh`, `qemu-ass-test.sh`, Makefile and `build-rootfs.sh` changes, `docs/aether-system-services.md`. Existing init behaviour unchanged.
+
+## Aether Core v0.2 - integrated system infrastructure
+Details and limitations: `core-v0.2.md`, `cli.md`, `device-discovery.md`.
+
+**Added**: boot targets (`rescue`/`multi-user`/`graphical`; cmdline > `boot.conf` > default) and `WANTED_BY` in both service formats; boot stages with `/run/aether/boot-status`, init boot log; runtime directory creation; `alog` logging library (timestamps with pre-clock fallback, levels, rotation); `boot.TARGET` and `logging.SERVICE_MAX_SIZE_KB` settings, `STOP_GRACE_MS` and the logging keys consumed by init; safe config `set`/`backup`/`restore`; ASS `health`; hardware discovery (`src/hw`); the `aether` CLI (`src/cli`); `devscan.service`; rootfs validation gate; tests `test_alog`, `test_bootstate`, `test_config_edit`, `test_hw`, `integration-core.sh`, `qemu-core-test.sh`.
+
+**Defects found by the new tests and fixed**: `config backup` could overwrite a good backup when a later source file was corrupt (now two-phase); `service_order` kept a stale console index when the recovery shell replaced the console (wrong service treated as console); rescue target skipped the service manager; a planned rescue was reported as a degraded boot; a clean one-shot exit was logged at ERROR; `tools/build-busybox.sh` failed on a clean checkout because the checksum file also lists the kernel tarball (now verifies the BusyBox line only).
+
+**Existing tests**: none deleted or weakened. `tests/integration-init.sh` got two `sleep 1` after `start`/`restart` of the control session (a race: the service could receive SIGTERM before it installed its trap, giving a spurious `service lifecycle` failure that appeared in 2 of the runs) and diagnostic output on failure.

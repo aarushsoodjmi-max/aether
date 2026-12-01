@@ -43,6 +43,14 @@ int main(void)
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 2; }
     AetherService s;
 
+    /* --- WANTED_BY (boot targets) --- */
+    CHECK(load("NAME=a\nEXEC=/bin/a\n", &s) == 0 && s.wanted_by == SERVICE_TARGET_MULTI_USER, "WANTED_BY defaults to multi-user");
+    CHECK(load("NAME=a\nEXEC=/bin/a\nWANTED_BY=graphical\n", &s) == 0 && s.wanted_by == SERVICE_TARGET_GRAPHICAL, "WANTED_BY=graphical");
+    CHECK(load("NAME=a\nEXEC=/bin/a\nWANTED_BY=rescue\n", &s) < 0, "WANTED_BY=rescue rejected");
+    CHECK(load("NAME=a\nEXEC=/bin/a\nWANTED_BY=nope\n", &s) < 0, "unknown WANTED_BY rejected");
+    CHECK(load("NAME=a\nEXEC=/bin/a\nWANTED_BY=graphical\nWANTED_BY=graphical\n", &s) < 0, "duplicate WANTED_BY rejected");
+    CHECK(service_target_level("rescue") == 0 && service_target_level("graphical") == 2 && service_target_level("x") == -1, "target levels");
+
     /* --- valid configurations --- */
     memset(&s, 0xAA, sizeof(s));
     CHECK(load("NAME=web\nEXEC=/bin/web\n", &s) == 0 &&

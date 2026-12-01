@@ -1,0 +1,10 @@
+# Aether Core v0.2: record the hardware the kernel detected, once per boot.
+# Writes /run/aether/devices.json (read by `aether system diag` consumers and
+# future components). Read-only discovery through sysfs/procfs; no drivers.
+NAME=devscan
+DESCRIPTION=Hardware inventory snapshot (/run/aether/devices.json)
+TYPE=oneshot
+EXEC=/bin/aether
+ARG=device
+ARG=snapshot
+RESTART=never

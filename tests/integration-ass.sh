@@ -185,7 +185,12 @@ run "$R"
 
 # ---- 4. the shipped image configuration is valid ----
 "$BIN/aetherctl" check "$PROJECT/config/services" >/dev/null && ok "shipped init service config (incl. ass.conf) valid" || bad "shipped init config"
-"$BIN/assctl" check "$PROJECT/config/ass/examples" >/dev/null && ok "shipped example definitions valid" || bad "example definitions"
+# ASS refuses definitions that are not owned by the manager's user (root, or the invoking user for a
+# non-root run) and not group/world writable. A checkout owned by someone else (e.g. run via sudo from a
+# user's checkout) would be rejected for ownership alone, so validate a private copy with the same content.
+EXDIR="$TMP/shipped-examples"; mkdir -p "$EXDIR" && chmod 0755 "$EXDIR"
+for f in "$PROJECT"/config/ass/examples/*.service; do install -m 0644 "$f" "$EXDIR/"; done
+"$BIN/assctl" check "$EXDIR" >/dev/null && ok "shipped example definitions valid" || { bad "example definitions"; "$BIN/assctl" check "$EXDIR"; }
 
 [[ $fail -eq 0 ]] && echo "ALL PASSED" || echo "FAILED"
 exit $fail

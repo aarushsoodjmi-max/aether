@@ -107,14 +107,14 @@ enum {
     K_NAME, K_DESCRIPTION, K_EXEC, K_WORKDIR, K_USER, K_GROUP, K_TYPE,
     K_ENABLED, K_REQUIRES, K_RESTART, K_MAX_RESTARTS, K_RESTART_DELAY_MS,
     K_STABLE_MS, K_STOP_TIMEOUT_MS, K_START_GRACE_MS, K_START_TIMEOUT_MS,
-    K_ARG, K_ENV, K_COUNT
+    K_ARG, K_ENV, K_WANTED_BY, K_COUNT
 };
 
 static const char *const key_names[K_COUNT] = {
     "NAME", "DESCRIPTION", "EXEC", "WORKDIR", "USER", "GROUP", "TYPE",
     "ENABLED", "REQUIRES", "RESTART", "MAX_RESTARTS", "RESTART_DELAY_MS",
     "STABLE_MS", "STOP_TIMEOUT_MS", "START_GRACE_MS", "START_TIMEOUT_MS",
-    "ARG", "ENV"
+    "ARG", "ENV", "WANTED_BY"
 };
 
 static void set_defaults(AssDef *d)
@@ -130,6 +130,30 @@ static void set_defaults(AssDef *d)
     d->stop_timeout_ms = 3000;
     d->start_grace_ms = 100;
     d->start_timeout_ms = 30000;
+    d->wanted_by = ASS_TARGET_MULTI_USER;
+}
+
+int ass_target_parse(const char *name)
+{
+    if (!name)
+        return -1;
+    if (strcmp(name, "rescue") == 0)
+        return ASS_TARGET_RESCUE;
+    if (strcmp(name, "multi-user") == 0)
+        return ASS_TARGET_MULTI_USER;
+    if (strcmp(name, "graphical") == 0)
+        return ASS_TARGET_GRAPHICAL;
+    return -1;
+}
+
+const char *ass_target_name(int target)
+{
+    switch (target) {
+    case ASS_TARGET_RESCUE:     return "rescue";
+    case ASS_TARGET_MULTI_USER: return "multi-user";
+    case ASS_TARGET_GRAPHICAL:  return "graphical";
+    default:                    return "any";
+    }
 }
 
 static char *trim(char *s)
@@ -201,6 +225,16 @@ static const char *apply(AssDef *d, int key, char *value, int *seen_restart)
         else
             return "ENABLED must be yes or no";
         break;
+    case K_WANTED_BY: {
+        int t = ass_target_parse(value);
+
+        /* rescue is a boot target, not something a service can be wanted by:
+         * rescue starts nothing. */
+        if (t != ASS_TARGET_MULTI_USER && t != ASS_TARGET_GRAPHICAL)
+            return "WANTED_BY must be multi-user or graphical";
+        d->wanted_by = t;
+        break;
+    }
     case K_REQUIRES: {
         char *save = NULL, *tok;
         char copy[(ASS_NAME_MAX + 1) * ASS_DEPS_MAX + ASS_DEPS_MAX + 8];

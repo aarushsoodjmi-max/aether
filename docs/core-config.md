@@ -12,9 +12,9 @@ module that parses, validates and defaults them. It is plain C (libc only), link
 | File | Keys | Used by init today? |
 |---|---|---|
 | `/etc/aether/system.conf` | `HOSTNAME`, `SYSTEM_NAME` | **yes**: `sethostname(2)`, boot banner |
-| `/etc/aether/boot.conf` | `BANNER`, `MOUNT_FSTAB` | **yes**: banner on/off, mount `/etc/aether/fstab` on/off |
-| `/etc/aether/services.conf` | `DEFAULT_RESTART`, `DEFAULT_MAX_RESTARTS`, `STOP_GRACE_MS` | no (parsed, validated and reported only) |
-| `/etc/aether/logging.conf` | `FILE`, `LEVEL`, `MAX_SIZE_KB`, `ROTATE_KEEP` | no (parsed, validated and reported only) |
+| `/etc/aether/boot.conf` | `BANNER`, `MOUNT_FSTAB`, `TARGET` | **yes**: banner on/off, mount `/etc/aether/fstab` on/off, boot target |
+| `/etc/aether/services.conf` | `DEFAULT_RESTART`, `DEFAULT_MAX_RESTARTS`, `STOP_GRACE_MS` | `STOP_GRACE_MS` (init and ASS shutdown grace); the other two are parsed and validated only |
+| `/etc/aether/logging.conf` | `FILE`, `LEVEL`, `MAX_SIZE_KB`, `ROTATE_KEEP`, `SERVICE_MAX_SIZE_KB` | **yes**: init log file, level, rotation; `SERVICE_MAX_SIZE_KB` is read by `aether-svcd` |
 
 Format: `KEY=VALUE`, one per line, the same style as the service files. Blank lines are ignored; `#` starts a
 comment only at the beginning of a line (so `SYSTEM_NAME=Aether #1` keeps its `#`). Keys are case-sensitive.
@@ -32,6 +32,8 @@ There is no quoting and no inline comment.
 | `LEVEL` | `info` | `error`, `warn`, `info`, `debug` |
 | `MAX_SIZE_KB` | `1024` | 0 (no limit) to 1048576 |
 | `ROTATE_KEEP` | `3` | 0-20 |
+| `TARGET` (boot) | `multi-user` | `rescue`, `multi-user`, `graphical` (kernel option `aether.target=` overrides) |
+| `SERVICE_MAX_SIZE_KB` | `256` | 16-65536 |
 
 The defaults equal what init did before configuration existed (hostname `aether`, the same banner, fstab mounted,
 the service manager's own restart defaults, `AETHER_GRACE_MS`, `/var/log/aether.log`). `tests/test_config.c`
@@ -99,3 +101,8 @@ tool; this task adds none of those.
   `COMPAT=1` image build) and the legacy shell `src/core/init` still contain `aether` literally and are not
   derived from `system.conf`.
 * No per-service overrides, includes, or drop-in directories.
+
+
+## Core v0.2 additions
+
+Precedence for the boot target: kernel command line > `boot.conf` > default. Writing configuration safely (`aether config set|backup|restore`) and the corruption model at boot are described in `core-v0.2.md`. The statement above that `STOP_GRACE_MS` is not read by init is superseded: init and `aether-svcd` read it (test builds pin `AETHER_GRACE_MS`).

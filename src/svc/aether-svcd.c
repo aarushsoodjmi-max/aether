@@ -17,6 +17,7 @@
  */
 #define _GNU_SOURCE
 #include "ass.h"
+#include "../core/config.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -33,8 +34,32 @@ static int usage(FILE *f, int rc)
 {
     fprintf(f, "Usage: aether-svcd [--defs DIR] [--state DIR] [--run DIR] "
                "[--log DIR]\n                   [--shutdown-ms N] [--user] "
-               "[--no-autostart]\n");
+               "[--no-autostart]\n                   [--target rescue|multi-user|graphical] "
+               "[--target-file FILE] [--config DIR]\n");
     return rc;
+}
+
+/* Boot target: --target wins; else the file init wrote (system instance only).
+ * Missing file = ASS_TARGET_ANY (v0.1 behaviour: every enabled service starts).
+ * A present but invalid file is reported and treated as multi-user. */
+static int read_target_file(const char *path)
+{
+    char buf[64];
+    FILE *f = fopen(path, "r");
+    int t;
+
+    if (!f)
+        return ASS_TARGET_ANY;
+    if (!fgets(buf, sizeof(buf), f))
+        buf[0] = '\0';
+    fclose(f);
+    buf[strcspn(buf, "\r\n")] = '\0';
+    t = ass_target_parse(buf);
+    if (t < 0) {
+        fprintf(stderr, "aether-svcd: %s: invalid boot target '%.20s'; using multi-user\n", path, buf);
+        return ASS_TARGET_MULTI_USER;
+    }
+    return t;
 }
 
 static void join(char *dst, size_t sz, const char *a, const char *b)
@@ -83,8 +108,12 @@ int main(int argc, char **argv)
     char state[PATH_MAX] = "/var/lib/aether/ass";
     char run[PATH_MAX] = "/run/aether/ass";
     char logd[PATH_MAX] = "/var/log/aether/ass";
-    long shutdown_ms = ASS_SHUTDOWN_DEFAULT_MS;
-    int autostart = 1;
+    long shutdown_ms = 0;                 /* 0: derive from services.conf */
+    int autostart = 1, user_mode = 0, target = -1;
+    const char *config_dir = AETHER_CONFIG_DIR;
+    const char *target_file = AETHER_RUN_TARGET_FILE;
+    AetherConfig acfg;
+    AetherConfigReport arep;
     char err[256], sockpath[PATH_MAX + 16];
     AssConfig cfg;
     AssManager *m;
@@ -96,6 +125,7 @@ int main(int argc, char **argv)
         char *val = (i + 1 < argc) ? argv[i + 1] : NULL;
 
         if (strcmp(a, "--user") == 0) {
+            user_mode = 1;
             user_dirs(defs, state, run, logd, PATH_MAX);
         } else if (strcmp(a, "--no-autostart") == 0) {
             autostart = 0;
@@ -109,6 +139,17 @@ int main(int argc, char **argv)
             snprintf(run, sizeof(run), "%s", val); i++;
         } else if (val && strcmp(a, "--log") == 0) {
             snprintf(logd, sizeof(logd), "%s", val); i++;
+        } else if (val && strcmp(a, "--target") == 0) {
+            target = ass_target_parse(val);
+            if (target < 0) {
+                fprintf(stderr, "aether-svcd: bad --target (rescue, multi-user or graphical)\n");
+                return 2;
+            }
+            i++;
+        } else if (val && strcmp(a, "--target-file") == 0) {
+            target_file = val; i++;
+        } else if (val && strcmp(a, "--config") == 0) {
+            config_dir = val; i++;
         } else if (val && strcmp(a, "--shutdown-ms") == 0) {
             char *end;
 
@@ -123,7 +164,25 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Core configuration (system instance only): the stop grace and the
+     * per-service log size come from /etc/aether. Never fatal. */
+    aether_config_load(user_mode ? "/nonexistent" : config_dir, &acfg, &arep);
+    if (!user_mode && arep.issue_count > 0)
+        aether_config_print_issues(stderr, &arep, "aether-svcd: ");
+    if (shutdown_ms == 0) {
+        shutdown_ms = acfg.services.stop_grace_ms - 1000;   /* stay inside init's grace */
+        if (shutdown_ms < 500)
+            shutdown_ms = 500;
+        if (user_mode)
+            shutdown_ms = ASS_SHUTDOWN_DEFAULT_MS;
+    }
+    if (target < 0)
+        target = user_mode ? ASS_TARGET_ANY : read_target_file(target_file);
+
     memset(&cfg, 0, sizeof(cfg));
+    cfg.target = target;
+    if (!user_mode)
+        cfg.log_max_bytes = (size_t)acfg.logging.service_max_size_kb * 1024;
     cfg.defs_dir = defs;
     cfg.state_dir = state;
     cfg.run_dir = run;
@@ -159,8 +218,8 @@ int main(int argc, char **argv)
     if (autostart) {
         int n = ass_mgr_start_enabled(m);
 
-        fprintf(stderr, "aether-svcd: ready; %d of %d service(s) scheduled\n",
-                n, ass_mgr_count(m));
+        fprintf(stderr, "aether-svcd: ready; target %s; %d of %d service(s) scheduled\n",
+                ass_target_name(target), n, ass_mgr_count(m));
     }
 
     for (;;) {

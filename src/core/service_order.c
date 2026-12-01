@@ -97,7 +97,7 @@ static int order_services(AetherService *services, int count,
         sorted[i].name = sorted[i].name_storage;
         sorted[i].program = sorted[i].program_storage;
 
-        if (strcmp(sorted[i].name, "console") == 0)
+        if (sorted[i].interactive || strcmp(sorted[i].name, "console") == 0)   /* or the recovery shell standing in for it */
             *console_index = i;
     }
 

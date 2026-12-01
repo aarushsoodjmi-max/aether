@@ -975,6 +975,91 @@ static void test_control_protocol(void)
     done(m);
 }
 
+static AssManager *mk_target(int target)
+{
+    AssConfig c;
+    char err[256];
+    AssManager *m;
+
+    memset(&c, 0, sizeof(c));
+    c.defs_dir = P("defs");
+    c.state_dir = P("state");
+    c.run_dir = P("run");
+    c.log_dir = P("log");
+    c.log_mirror_fd = -1;
+    c.shutdown_ms = 3000;
+    c.target = target;
+    m = ass_mgr_new(&c, err, sizeof(err));
+    if (!m) { fprintf(stderr, "ass_mgr_new: %s\n", err); exit(2); }
+    return m;
+}
+
+static void test_targets_and_health(void)
+{
+    AssManager *m;
+    AssHealth h;
+    char r[ASS_REPLY_MAX], e[256];
+
+    fresh();
+    sh("base", "exec sleep 300", "");                              /* multi-user */
+    sh("gui", "exec sleep 300", "WANTED_BY=graphical\n");
+    sh("off", "exec sleep 300", "ENABLED=no\n");
+    m = mk_target(ASS_TARGET_MULTI_USER);
+    CHECK(ass_mgr_start_enabled(m) == 1 && wait_state(m, "base", ASS_RUNNING, 2000) && S(m, "gui") == ASS_INACTIVE,
+          "multi-user target starts multi-user services but not graphical ones");
+    CHECK(st(m, "gui").wanted_by == ASS_TARGET_GRAPHICAL && ass_mgr_target(m) == ASS_TARGET_MULTI_USER, "status/target report wanted-by and boot target");
+    CHECK(op(ass_mgr_start, m, "gui", e) == 0 && wait_state(m, "gui", ASS_RUNNING, 2000), "an off-target service can still be started manually");
+    done(m);
+
+    fresh();
+    sh("base", "exec sleep 300", "");
+    sh("gui", "exec sleep 300", "WANTED_BY=graphical\n");
+    m = mk_target(ASS_TARGET_GRAPHICAL);
+    CHECK(ass_mgr_start_enabled(m) == 2 && wait_state(m, "gui", ASS_RUNNING, 2000) && wait_state(m, "base", ASS_RUNNING, 2000), "graphical target starts both");
+    done(m);
+
+    fresh();
+    sh("base", "exec sleep 300", "");
+    m = mk_target(ASS_TARGET_RESCUE);
+    CHECK(ass_mgr_start_enabled(m) == 0 && S(m, "base") == ASS_INACTIVE, "rescue target starts nothing");
+    CHECK(ass_ctl_execute(m, "start base", r, sizeof(r)) == 0 && wait_state(m, "base", ASS_RUNNING, 2000), "rescue: services can be started by hand");
+    done(m);
+
+    fresh();
+    sh("base", "exec sleep 300", "");
+    m = mk_target(ASS_TARGET_ANY);
+    CHECK(ass_mgr_start_enabled(m) == 1, "no target given: v0.1 behaviour, every enabled service starts");
+    done(m);
+
+    /* health */
+    fresh();
+    sh("good", "exec sleep 300", "");
+    sh("bad", "exit 3", "RESTART=never\n");
+    sh("badoff", "exit 3", "RESTART=never\nENABLED=no\n");
+    sh("needy", "exec sleep 300", "REQUIRES=ghost\n");
+    m = mk_target(ASS_TARGET_MULTI_USER);
+    ass_mgr_start_enabled(m);
+    wait_state(m, "bad", ASS_FAILED, 3000);
+    op(ass_mgr_start, m, "badoff", e);
+    wait_state(m, "badoff", ASS_FAILED, 3000);
+    ass_mgr_health(m, &h);
+    CHECK(h.state == ASS_HEALTH_DEGRADED && h.failed == 2 && h.unusable == 1 && h.total == 4, "health: counts failed and unusable services");
+    CHECK(strstr(h.failed_names, "bad") && strstr(h.failed_names, "needy") && !strstr(h.failed_names, "badoff"),
+          "health: lists enabled failures only (a disabled service nobody asked for is not attention-worthy)");
+    CHECK(ass_ctl_execute(m, "health", r, sizeof(r)) == 0 && strstr(r, "health: degraded") && strstr(r, "target: multi-user") && strstr(r, "attention:"), "ctl: health verb");
+    done(m);
+    fresh();
+    sh("good", "exec sleep 300", "");
+    m = mk_target(ASS_TARGET_MULTI_USER);
+    ass_mgr_start_enabled(m);
+    wait_state(m, "good", ASS_RUNNING, 2000);
+    ass_mgr_health(m, &h);
+    CHECK(h.state == ASS_HEALTH_OK && h.running == 1 && h.failed_names[0] == '\0', "health: ok when everything wanted is up");
+    CHECK(ass_ctl_execute(m, "health", r, sizeof(r)) == 0 && strstr(r, "health: ok"), "ctl: health ok");
+    CHECK(ass_ctl_execute(m, "health extra", r, sizeof(r)) != 0, "ctl: health takes no argument");
+    done(m);
+}
+
 int main(void)
 {
     char cmd[300];
@@ -1002,6 +1087,7 @@ int main(void)
     test_environment();
     test_oneshot();
     test_control_protocol();
+    test_targets_and_health();
 
     snprintf(cmd, sizeof(cmd), "rm -rf %s", base);
     if (system(cmd) != 0) perror("cleanup");

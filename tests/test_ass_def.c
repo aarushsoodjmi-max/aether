@@ -56,6 +56,16 @@ int main(void)
 
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 2; }
 
+    /* ---- WANTED_BY / boot targets (Core v0.2) ---- */
+    CHECK(parse("NAME=w\nEXEC=/bin/w\n", &d, err) == 0 && d.wanted_by == ASS_TARGET_MULTI_USER, "WANTED_BY defaults to multi-user");
+    CHECK(parse("NAME=w\nEXEC=/bin/w\nWANTED_BY=graphical\n", &d, err) == 0 && d.wanted_by == ASS_TARGET_GRAPHICAL, "WANTED_BY=graphical");
+    CHECK(rejects("NAME=w\nEXEC=/bin/w\nWANTED_BY=rescue\n", "WANTED_BY"), "WANTED_BY=rescue rejected (rescue starts nothing)");
+    CHECK(rejects("NAME=w\nEXEC=/bin/w\nWANTED_BY=sometime\n", "WANTED_BY"), "unknown WANTED_BY rejected");
+    CHECK(rejects("NAME=w\nEXEC=/bin/w\nWANTED_BY=graphical\nWANTED_BY=graphical\n", NULL), "duplicate WANTED_BY rejected");
+    CHECK(ass_target_parse("rescue") == ASS_TARGET_RESCUE && ass_target_parse("multi-user") == ASS_TARGET_MULTI_USER &&
+          ass_target_parse("graphical") == ASS_TARGET_GRAPHICAL && ass_target_parse("x") == -1 && ass_target_parse(NULL) == -1 &&
+          strcmp(ass_target_name(ASS_TARGET_GRAPHICAL), "graphical") == 0, "target names round-trip");
+
     /* ---- 1. parsing: defaults and full definition ---- */
     CHECK(parse("NAME=web\nEXEC=/bin/web\n", &d, err) == 0 &&
           strcmp(d.name, "web") == 0 && strcmp(d.exec, "/bin/web") == 0 &&

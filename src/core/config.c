@@ -266,6 +266,38 @@ static void fmt_mount_fstab(const AetherConfig *c, char *o, size_t n)
     fmt_yesno(c->boot.mount_fstab, o, n);
 }
 
+int aether_config_valid_target(const char *s)
+{
+    return s && (strcmp(s, "rescue") == 0 || strcmp(s, "multi-user") == 0 ||
+                 strcmp(s, "graphical") == 0);
+}
+
+static int set_target(AetherConfig *c, const char *v, char *err, size_t n)
+{
+    if (!aether_config_valid_target(v)) {
+        snprintf(err, n, "expected rescue, multi-user or graphical");
+        return -1;
+    }
+    snprintf(c->boot.target, sizeof(c->boot.target), "%s", v);
+    return 0;
+}
+
+static void fmt_target(const AetherConfig *c, char *o, size_t n)
+{
+    snprintf(o, n, "%s", c->boot.target);
+}
+
+static int set_service_max_size(AetherConfig *c, const char *v, char *err,
+                                size_t n)
+{
+    return parse_uint(v, 16, 65536, &c->logging.service_max_size_kb, err, n);
+}
+
+static void fmt_service_max_size(const AetherConfig *c, char *o, size_t n)
+{
+    snprintf(o, n, "%d", c->logging.service_max_size_kb);
+}
+
 static int set_default_restart(AetherConfig *c, const char *v, char *err,
                                size_t n)
 {
@@ -368,6 +400,8 @@ static const Setting kSettings[] = {
       "Print the boot banner: yes or no." },
     { AETHER_SECTION_BOOT, "MOUNT_FSTAB", set_mount_fstab, fmt_mount_fstab,
       "Mount the filesystems listed in /etc/aether/fstab: yes or no." },
+    { AETHER_SECTION_BOOT, "TARGET", set_target, fmt_target,
+      "Boot target: rescue, multi-user or graphical (kernel option aether.target= overrides)." },
     { AETHER_SECTION_SERVICES, "DEFAULT_RESTART", set_default_restart,
       fmt_default_restart, "Default restart policy: always or never." },
     { AETHER_SECTION_SERVICES, "DEFAULT_MAX_RESTARTS", set_default_max_restarts,
@@ -382,6 +416,9 @@ static const Setting kSettings[] = {
       "Rotate at this size in KiB: 0 (no limit) to 1048576." },
     { AETHER_SECTION_LOGGING, "ROTATE_KEEP", set_rotate_keep, fmt_rotate_keep,
       "Rotated files to keep: 0 to 20." },
+    { AETHER_SECTION_LOGGING, "SERVICE_MAX_SIZE_KB", set_service_max_size,
+      fmt_service_max_size,
+      "Rotate each Aether System Services log at this size in KiB: 16 to 65536." },
 };
 #define NSETTINGS (sizeof(kSettings) / sizeof(kSettings[0]))
 
@@ -409,6 +446,7 @@ void aether_config_defaults(AetherConfig *cfg)
              "Aether OS");
     cfg->boot.banner = 1;
     cfg->boot.mount_fstab = 1;
+    snprintf(cfg->boot.target, sizeof(cfg->boot.target), "multi-user");
     cfg->services.default_restart = 1;       /* service.c: RESTART=always */
     cfg->services.default_max_restarts = 5;  /* service.c: MAX_RESTARTS=5 */
     cfg->services.stop_grace_ms = 5000;      /* init.c: AETHER_GRACE_MS */
@@ -417,6 +455,7 @@ void aether_config_defaults(AetherConfig *cfg)
     cfg->logging.level = AETHER_LOG_INFO;
     cfg->logging.max_size_kb = 1024;
     cfg->logging.rotate_keep = 3;
+    cfg->logging.service_max_size_kb = 256;  /* ass_log.c default (256 KiB) */
 }
 
 /* ---------------- parsing ---------------- */

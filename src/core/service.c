@@ -26,6 +26,27 @@ static int valid_service_name(const char *name)
     return 1;
 }
 
+static char service_log_path[256] = "/var/log/aether.log";
+
+void service_set_log_file(const char *path)
+{
+    if (path && path[0] == '/' && strlen(path) < sizeof(service_log_path))
+        snprintf(service_log_path, sizeof(service_log_path), "%s", path);
+}
+
+int service_target_level(const char *name)
+{
+    if (!name)
+        return -1;
+    if (strcmp(name, "rescue") == 0)
+        return SERVICE_TARGET_RESCUE;
+    if (strcmp(name, "multi-user") == 0)
+        return SERVICE_TARGET_MULTI_USER;
+    if (strcmp(name, "graphical") == 0)
+        return SERVICE_TARGET_GRAPHICAL;
+    return -1;
+}
+
 int service_load(const char *path, AetherService *out)
 {
     AetherService loaded;
@@ -45,7 +66,8 @@ int service_load(const char *path, AetherService *out)
     int restart = 1;
     int max_restarts = 5;
     int seen_name = 0, seen_exec = 0;
-    int seen_restart = 0, seen_max = 0, seen_requires = 0;
+    int seen_restart = 0, seen_max = 0, seen_requires = 0, seen_wanted = 0;
+    int wanted_by = SERVICE_TARGET_MULTI_USER;
     int line_no = 0;
     int failed = 0;
 
@@ -121,6 +143,15 @@ int service_load(const char *path, AetherService *out)
                 failed = 1;
             } else {
                 max_restarts = (int)parsed;
+            }
+        } else if (strcmp(key, "WANTED_BY") == 0) {
+            int level = service_target_level(value);
+
+            /* rescue starts only the manager, it cannot "want" anything */
+            if (seen_wanted++ || level < SERVICE_TARGET_MULTI_USER) {
+                failed = 1;
+            } else {
+                wanted_by = level;
             }
         } else if (strcmp(key, "REQUIRES") == 0) {
             if (seen_requires++ || strlen(value) >= sizeof(requires)) {
@@ -200,6 +231,7 @@ int service_load(const char *path, AetherService *out)
     service->restart = restart;
     service->restart_count = 0;
     service->max_restarts = max_restarts;
+    service->wanted_by = wanted_by;
     service->pid = -1;
     service->interactive = strcmp(name, "console") == 0;
 
@@ -230,7 +262,8 @@ int service_start(AetherService *service)
             if (freopen("/dev/null", "r", stdin) == NULL)
                 _exit(126);
 
-            if (freopen("/var/log/aether.log", "a", stdout) == NULL)
+            if (freopen(service_log_path, "a", stdout) == NULL &&
+                freopen("/dev/null", "a", stdout) == NULL)
                 _exit(126);
 
             if (dup2(STDOUT_FILENO, STDERR_FILENO) < 0)

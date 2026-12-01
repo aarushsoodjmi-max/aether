@@ -1196,6 +1196,13 @@ int ass_mgr_start_enabled(AssManager *m)
 
         if (!s->enabled || s->want_up)
             continue;
+        if (m->cfg.target != ASS_TARGET_ANY &&
+            m->cfg.target < m->defs[i].wanted_by) {
+            EVT(m, i, "not scheduled: wanted by %s, boot target is %s",
+                ass_target_name(m->defs[i].wanted_by),
+                ass_target_name(m->cfg.target));
+            continue;
+        }
         if (!s->valid) {
             EVT(m, i, "enabled but not started: %s", s->invalid_msg);
             continue;
@@ -1207,6 +1214,53 @@ int ass_mgr_start_enabled(AssManager *m)
     }
     ass_mgr_tick(m);
     return started;
+}
+
+int ass_mgr_target(const AssManager *m)
+{
+    return m->cfg.target;
+}
+
+void ass_mgr_health(const AssManager *m, AssHealth *h)
+{
+    size_t used = 0;
+
+    memset(h, 0, sizeof(*h));
+    h->target = m->cfg.target;
+    h->total = m->n;
+    for (int i = 0; i < m->n; i++) {
+        const Svc *s = &m->svc[i];
+        int in_target = m->cfg.target == ASS_TARGET_ANY ||
+                        m->cfg.target >= m->defs[i].wanted_by;
+        int bad = 0;
+
+        if (!s->valid) {
+            h->unusable++;
+            bad = s->enabled && in_target;
+        } else {
+            switch (s->state) {
+            case ASS_RUNNING:  h->running++; break;
+            case ASS_EXITED:   h->exited++; break;
+            case ASS_INACTIVE: h->inactive++; break;
+            case ASS_STOPPING: h->stopping++; break;
+            case ASS_FAILED:   h->failed++; bad = s->enabled && in_target; break;
+            case ASS_STARTING:
+                if (s->pid <= 0)
+                    h->pending++;
+                else
+                    h->running++;
+                break;
+            }
+        }
+        if (bad) {
+            int n = snprintf(h->failed_names + used, sizeof(h->failed_names) - used,
+                             "%s%s", used ? "," : "", m->defs[i].name);
+
+            if (n > 0 && (size_t)n < sizeof(h->failed_names) - used)
+                used += (size_t)n;
+            h->state = ASS_HEALTH_DEGRADED;
+        }
+    }
 }
 
 /* ---------------------------------------------------------------- queries */
@@ -1239,6 +1293,7 @@ int ass_mgr_status(const AssManager *m, int idx, AssStatus *out)
     for (int k = 0; k < d->ndeps; k++)
         snprintf(out->deps[k], sizeof(out->deps[k]), "%s", d->deps[k]);
     snprintf(out->reason, sizeof(out->reason), "%s", s->reason);
+    out->wanted_by = d->wanted_by;
     return 0;
 }
 

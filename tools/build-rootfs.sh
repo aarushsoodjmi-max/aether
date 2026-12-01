@@ -28,7 +28,7 @@ case "$ROOT" in
 esac
 [[ ${#ROOT} -ge 8 ]] || { echo "refusing short ROOT=$ROOT" >&2; exit 1; }
 
-for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
+for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aether" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
          "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-pkg" "$BIN/aether-net" "$BIN/aether-pm"; do
     [[ -x "$f" ]] || { echo "missing $f (run 'make' / 'make busybox')" >&2; exit 1; }
 done
@@ -43,6 +43,12 @@ compgen -G "$SERVICES_DIR/*.conf" >/dev/null \
 rm -rf -- "$ROOT"
 # usr-merged FHS layout (required by glibc-ABI binaries: PT_INTERP is /lib64/ld-linux-x86-64.so.2).
 mkdir -p "$ROOT"/{etc,proc,sys,dev,run,tmp,root,usr/bin,usr/sbin,usr/lib,usr/lib64,var/log,var/lib/aether/pkg}
+# Core v0.2 runtime layout (docs/rootfs-layout.md). Persistent state lives under /var/lib/aether, logs
+# under /var/log/aether, volatile state under /run/aether (tmpfs, created by init at boot).
+# Modes are set explicitly so the image does not depend on the build host's umask.
+mkdir -p "$ROOT/var/log/aether" "$ROOT/var/lib/aether/ass" "$ROOT/var/lib/aether/config-backup"
+chmod 0755 "$ROOT/var" "$ROOT/var/log" "$ROOT/var/log/aether" "$ROOT/var/lib" "$ROOT/var/lib/aether" \
+           "$ROOT/var/lib/aether/ass" "$ROOT/var/lib/aether/pkg" "$ROOT/var/lib/aether/config-backup"
 for l in bin sbin lib lib64; do ln -s "usr/$l" "$ROOT/$l"; done
 chmod 1777 "$ROOT/tmp"
 
@@ -85,6 +91,7 @@ fi
 
 install -m 0755 "$BIN/service-status" "$ROOT/bin/service-status"
 install -m 0755 "$BIN/heartbeat"      "$ROOT/bin/aether-heartbeat"
+install -m 0755 "$BIN/aether"         "$ROOT/bin/aether"
 install -m 0755 "$BIN/aetherctl"      "$ROOT/bin/aetherctl"
 install -m 0755 "$BIN/aether-svcd"    "$ROOT/bin/aether-svcd"
 install -m 0755 "$BIN/assctl"         "$ROOT/bin/assctl"
@@ -95,6 +102,9 @@ install -m 0755 "$BIN/aether-pm"      "$ROOT/bin/aether-pm"
 ln -s aether-net "$ROOT/bin/aether-net-up"
 ln -s aetherctl "$ROOT/bin/poweroff"
 ln -s aetherctl "$ROOT/bin/reboot"
+# Whole-configuration gate (core files, init services, ASS definitions) with the same tool the image ships.
+"$BIN/aether" --root "$ROOT" config validate >/dev/null \
+    || { echo "configuration invalid:" >&2; "$BIN/aether" --root "$ROOT" config validate >&2 || true; exit 1; }
 install -m 0755 "$PROJECT/config/udhcpc.script" "$ROOT/etc/aether/udhcpc.script"
 install -m 0755 "$INIT_BIN" "$ROOT/init"
 # Preserved fallback: the original shell-script prototype init (Core v0.2). Not the default;
@@ -135,6 +145,10 @@ if [[ "${GUI:-0}" == 1 ]]; then
     for b in aether-compositor aether-shell aether-settings aether-notify aether-terminal aether-files; do install -m 0755 "$BIN/$b" "$ROOT/bin/$b"; done
     install -m 0755 "$PROJECT/config/gui/aether-session" "$ROOT/bin/aether-session"
     install -m 0644 "$PROJECT/config/gui/session.conf" "$ROOT/etc/aether/services/session.conf"
+    # The desktop is part of the graphical boot target: select it for this image (boot.conf TARGET).
+    "$BIN/aether" --root "$ROOT" config set boot.target graphical >/dev/null \
+        || { echo "cannot select the graphical boot target" >&2; exit 1; }
+    rm -f "$ROOT"/etc/aether/*.bak
     mkdir -p "$ROOT/usr/share/aether/apps" "$ROOT/usr/lib/aether/modules" "$ROOT/run"
     install -m 0644 "$PROJECT"/config/apps/*.app "$ROOT/usr/share/aether/apps/"
     if compgen -G "$PROJECT/build/gui-modules/*.ko" >/dev/null; then install -m 0644 "$PROJECT"/build/gui-modules/*.ko "$ROOT/usr/lib/aether/modules/"; else echo "warning: no staged GPU modules; the session will stay on the text console" >&2; fi
