@@ -57,3 +57,19 @@ Details and limitations: `core-v0.2.md`, `cli.md`, `device-discovery.md`.
 **Defects found by the new tests and fixed**: `config backup` could overwrite a good backup when a later source file was corrupt (now two-phase); `service_order` kept a stale console index when the recovery shell replaced the console (wrong service treated as console); rescue target skipped the service manager; a planned rescue was reported as a degraded boot; a clean one-shot exit was logged at ERROR; `tools/build-busybox.sh` failed on a clean checkout because the checksum file also lists the kernel tarball (now verifies the BusyBox line only).
 
 **Existing tests**: none deleted or weakened. `tests/integration-init.sh` got two `sleep 1` after `start`/`restart` of the control session (a race: the service could receive SIGTERM before it installed its trap, giving a spurious `service lifecycle` failure that appeared in 2 of the runs) and diagnostic output on failure.
+
+## Aether v0.3 - System Integration & Userland Foundations
+Details: `ipc.md`, `security.md`, `users-sessions.md`, `networking.md`, `storage.md`, `package-services.md`, `cli.md`, `STATUS.md` (evidence).
+
+**Added**
+* `src/ipc/`: `aipc` v1 (UNIX-socket request/reply, `SO_PEERCRED` ACLs, bounded sizes and deadlines, discovery), `aperm` (validators, owner/mode checks, symlink-safe dir and atomic file helpers), `aipc_daemon` (shared poll loop).
+* Three ASS services, each a separate daemon: `aether-sessiond` (`src/users`), `aether-netd` (`src/netmgr`), `aether-stored` (`src/storage`); definitions in `config/ass/services/`.
+* `src/svcreg/` and `aether service available|register|unregister|check|sync`: package-provided services through `usr/lib/aether/services/NAME.service` with explicit registration (no package-format change). `config/aether-svcd-start` (runs `sync` before ASS).
+* CLI: `user`, `group`, `session`, `network`, `storage`, `ipc`, `system audit` (`src/cli/aether_sys.c`); one session line in `system status`.
+* Desktop: `aether-session` records a graphical session with sessiond (best effort, never required).
+* Tests: `test_ipc`, `test_users`, `test_netmgr`, `test_storage`, `test_svcreg` (in `make unit`), `integration-sys.sh` (in `make integration`).
+* `tools/build-rootfs.sh` installs the new binaries, wrapper and state directories.
+
+**Changed (existing files)**: `src/cli/aether.c` (dispatch, usage, `service` hook, `system audit`/`status` hook), `config/services/ass.conf` (`EXEC=/bin/aether-svcd-start`), `config/gui/aether-session`, `Makefile`, `tools/build-rootfs.sh`, docs. Nothing removed; no existing test deleted or weakened.
+
+**Not done / limits**: no password login (accounts are locked), no live network configuration, no formatting/partitioning, no QEMU or hardware evidence. See `STATUS.md`.

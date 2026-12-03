@@ -76,3 +76,21 @@ Evidence as run in this session; see `core-v0.2.md`.
 Regression: `make unit`, `make integration`, `qemu-test`, `qemu-init-test`, `qemu-ass-test` pass; headless GUI 392/392; a `GUI=1` rootfs builds, validates and selects the graphical target. Not run in this session: the full-desktop QEMU suites and compat/PM QEMU suites.
 
 Deferred: user/session config defaults, hardware preferences, network defaults config, ASS definition reload, migrating init services into ASS, unified ASS/alog backend, hotplug tracking. Blocked: nothing; real-hardware evidence is absent.
+
+## Aether v0.3 (System Integration & Userland Foundations)
+Evidence as run in the development sandbox (root user, no network, no QEMU, no kernel, no libsodium). **PASS** = executed and verified; **NOT TESTED** = not run.
+
+| Module | implemented | compiled (`-Werror`, static) | unit | integration (`tests/integration-sys.sh`) | QEMU | hardware |
+|---|---|---|---|---|---|---|
+| `aipc` IPC, `aperm`, daemon loop | yes | yes | PASS 110 checks (ASan+UBSan, real sockets; root and unprivileged) | PASS | NOT TESTED | no |
+| `sessiond` users/groups/sessions (no login) | yes | yes | PASS 70 (lifecycle checks SKIPPED when not root) | PASS | NOT TESTED | no |
+| `netd` observation + profiles (no live changes) | yes | yes | PASS 80 | PASS | NOT TESTED | no |
+| `stored` devices/mount definitions | yes | yes | PASS 135, 1 SKIPPED (real `mount(2)`) | PASS (no real mounts) | NOT TESTED | no |
+| Package-provided services (`svcreg`) | yes | yes | PASS 47 (fake root, hand-written `.meta`) | PASS | NOT TESTED | no |
+| `aether` CLI extensions, `system audit` | yes | yes | - | PASS (93 checks: daemons over aipc, privilege denial as `nobody`, offline `--root`, fallback) | NOT TESTED | no |
+| Desktop: best-effort session record in `aether-session` | yes | n/a (shell) | `sh -n` only | NOT TESTED | NOT TESTED | no |
+| Rootfs builder installs daemons, defs, wrapper | yes | n/a | - | PASS (builds, `assctl check` and `config validate` pass) | NOT TESTED | no |
+
+Regression (this sandbox): every unit suite except `test_pm_unit` passes; `test_config_cli`, `test_mkinitramfs`, `test_pkg`, `test_net`, `integration-init`, `integration-ass`, `integration-core` pass; headless GUI 392/392.
+**NOT TESTED**: `test_pm_unit`, `test_pm.sh`, `make pm-test` (need libsodium/`aether-pm`; a stub stands in only so rootfs builds), every QEMU suite, the full desktop in QEMU, the new daemons booting under ASS in a real image, real `mount(2)`, any hardware.
+Not implemented on purpose: password login/PAM, live network configuration, formatting/partitioning, auto-register of package services. See the module documents.

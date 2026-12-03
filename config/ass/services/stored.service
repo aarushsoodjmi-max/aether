@@ -1,0 +1,8 @@
+# Aether v0.3: Storage inventory and mount-definition service (aipc). Socket: /run/aether/ipc/stored.sock (docs/ipc.md).
+NAME=stored
+DESCRIPTION=Storage inventory and mount-definition service (aipc)
+TYPE=simple
+EXEC=/bin/aether-stored
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user

@@ -33,3 +33,12 @@ make ass-unit           # ASS unit tests
 make qemu-ass-test      # QEMU test (private image with test definitions)
 ASS_SERVICES_DIR=dir tools/build-rootfs.sh   # use other *.service definitions (default config/ass/services)
 ```
+
+## Aether v0.3 userland
+
+```
+make                                   # also builds aether-sessiond, aether-netd, aether-stored
+make build/test/test_ipc build/test/test_users build/test/test_netmgr build/test/test_storage build/test/test_svcreg   # all part of `make unit`
+bash tests/integration-sys.sh          # daemons + CLI against a fake root; part of `make integration`; no host state touched
+```
+`make unit` / `make integration` also need libsodium (package manager tests); the v0.3 tests do not.

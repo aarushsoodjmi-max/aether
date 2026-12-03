@@ -21,7 +21,7 @@ C  := src/core
 export SOURCE_DATE_EPOCH ?= 0
 
 BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
-        $(B)/mkinitramfs $(B)/aether-pkg $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(GUIBINS)
+        $(B)/mkinitramfs $(B)/aether-pkg $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(GUIBINS)
 
 .PHONY: all test unit ass-unit integration busybox rootfs initramfs kernel qemu \
         qemu-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
@@ -54,8 +54,24 @@ $(B)/assctl: src/svc/assctl.c $(ASSLIB) $(ASSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/svc/assctl.c $(ASSLIB)
 
 # Unified administration CLI (docs/cli.md)
-CLISRC  := src/cli/aether.c src/hw/hw.c src/core/config.c src/core/config_edit.c src/core/service.c src/core/service_order.c $(ASSLIB)
-$(B)/aether: $(CLISRC) src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h | $(B)
+# v0.3 userland libraries (aipc + users/network/storage/package-service modules), shared by the daemons, the CLI and the tests.
+IPCSRC  := src/ipc/aipc.c src/ipc/aperm.c src/ipc/aipc_daemon.c
+IPCHDR  := src/ipc/aipc.h src/ipc/aperm.h src/ipc/aipc_daemon.h
+USERSRC := src/users/users.c
+NETSRC  := src/netmgr/netmgr.c
+STORSRC := src/storage/storage.c
+REGSRC  := src/svcreg/svcreg.c src/pkg/sha256.c
+SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/storage/storage.h src/svcreg/svcreg.h src/pkg/sha256.h
+$(B)/aether-sessiond: src/users/sessiond.c $(USERSRC) $(IPCSRC) $(SYSHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/users/sessiond.c $(USERSRC) $(IPCSRC)
+$(B)/aether-netd: src/netmgr/netd.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/netmgr/netd.c $(NETSRC) $(IPCSRC)
+$(B)/aether-stored: src/storage/stored.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/storage/stored.c $(STORSRC) $(IPCSRC)
+
+CLISRC  := src/cli/aether.c src/cli/aether_sys.c src/hw/hw.c src/core/config.c src/core/config_edit.c src/core/service.c src/core/service_order.c $(ASSLIB) \
+           $(USERSRC) $(NETSRC) $(STORSRC) $(REGSRC) $(IPCSRC)
+$(B)/aether: $(CLISRC) src/cli/aether_sys.h src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h $(SYSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw -o $@ $(CLISRC)
 
 $(B)/mkinitramfs: tools/mkinitramfs.c | $(B)
@@ -171,12 +187,31 @@ ass-unit: $(ASSTEST)
 	$(T)/test_ass_graph
 	$(T)/test_ass_mgr
 
-NEWTEST := $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw
+
+# --- Aether IPC (src/ipc): protocol library + permission/validation helpers (docs/ipc.md, docs/security.md) ---
+$(T)/test_ipc: tests/test_ipc.c $(IPCSRC) $(IPCHDR) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_ipc.c $(IPCSRC)
+
+$(T)/test_users: tests/test_users.c $(USERSRC) $(IPCSRC) $(SYSHDR) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_users.c $(USERSRC) $(IPCSRC)
+$(T)/test_netmgr: tests/test_netmgr.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_netmgr.c $(NETSRC) $(IPCSRC)
+$(T)/test_storage: tests/test_storage.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_storage.c $(STORSRC) $(IPCSRC)
+$(T)/test_svcreg: tests/test_svcreg.c $(REGSRC) $(IPCSRC) src/svc/ass_util.c src/svc/ass_def.c $(SYSHDR) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_svcreg.c $(REGSRC) src/ipc/aperm.c src/svc/ass_util.c src/svc/ass_def.c
+
+NEWTEST := $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_svcreg
 unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
 	$(T)/test_alog
 	$(T)/test_bootstate
 	$(T)/test_config_edit
 	$(T)/test_hw
+	$(T)/test_ipc
+	$(T)/test_users
+	$(T)/test_netmgr
+	$(T)/test_storage
+	$(T)/test_svcreg
 	$(T)/test_ass_def
 	$(T)/test_ass_graph
 	$(T)/test_ass_mgr
@@ -205,6 +240,7 @@ integration: all $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-
 	tests/integration-init.sh
 	tests/integration-ass.sh
 	bash tests/integration-core.sh
+	bash tests/integration-sys.sh
 
 test: unit integration pm-test
 

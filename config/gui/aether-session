@@ -20,4 +20,9 @@ while [ ! -S /run/aether/display.sock ] && [ $i -lt 100 ]; do /bin/busybox uslee
 /bin/aether-shell --desktop >/dev/console 2>&1 &
 /bin/aether-shell >/dev/console 2>&1 &
 echo "aether-session: desktop started (compositor pid $CP)" >/dev/console
+# v0.3: record the graphical session with sessiond (best effort: the desktop never depends on it; if sessiond is
+# not running this does nothing). The leader is the compositor; sessiond forgets the session when it exits.
+SID=$(/bin/aether session open root graphical pid=$CP 2>/dev/null)
+case "$SID" in *[!s0-9]*|"") SID= ;; s[0-9]*) ;; *) SID= ;; esac
 wait $CP
+[ -n "$SID" ] && /bin/aether session close "$SID" >/dev/null 2>&1

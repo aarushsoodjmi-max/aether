@@ -29,6 +29,7 @@
 #include "../core/service.h"
 #include "../hw/hw.h"
 #include "../svc/ass.h"
+#include "aether_sys.h"
 
 #define EX_FAIL 1
 #define EX_USAGE 2
@@ -273,8 +274,24 @@ static int cmd_service(int argc, char **argv)
             fprintf(stderr, "aether: warning: Aether System Services not reachable; only init services shown\n");
         return 0;
     }
+    {
+        /* v0.3: package-provided services (register/unregister/available/check/sync), src/cli/aether_sys.c */
+        int rc;
+
+        if (strcmp(sub, "unregister") == 0 && argc == 2 && valid_name(argv[1]) && g_root[0] == '\0') {
+            char req[128];
+
+            /* never leave a running process whose definition is about to disappear */
+            snprintf(req, sizeof(req), "stop %s\n", argv[1]);
+            (void)ass_rpc(req, buf, sizeof(buf));
+        }
+        rc = aether_sys_service(g_root, argc, argv);
+        if (rc >= 0)
+            return rc;
+    }
     if (argc != 2 || !valid_name(argv[1])) {
-        fprintf(stderr, "usage: aether service list | status|start|stop|restart|enable|disable NAME\n");
+        fprintf(stderr, "usage: aether service list | status|start|stop|restart|enable|disable NAME\n"
+                        "       aether service available | register NAME | unregister NAME | check | sync\n");
         return EX_USAGE;
     }
     {
@@ -627,6 +644,7 @@ static void print_status(FILE *o)
     }
     fmt_uptime(up, sizeof(up));
     fprintf(o, "uptime:   %s\n", up);
+    aether_sys_status(g_root, o);
     n = collect(rows, 160, &a, &i);
     for (int k = 0; k < n; k++) {
         if (strcmp(rows[k].state, "running") == 0 || strcmp(rows[k].state, "exited") == 0 ||
@@ -828,7 +846,8 @@ static int cmd_system(int argc, char **argv)
     if (strcmp(sub, "status") == 0) { print_status(stdout); return 0; }
     if (strcmp(sub, "health") == 0) return cmd_health();
     if (strcmp(sub, "diag") == 0) return cmd_diag(argc, argv);
-    fprintf(stderr, "usage: aether system info | status | health | diag [-o FILE]\n");
+    if (strcmp(sub, "audit") == 0 && argc == 1) return aether_sys_audit(g_root, stdout);
+    fprintf(stderr, "usage: aether system info | status | health | diag [-o FILE] | audit\n");
     return EX_USAGE;
 }
 
@@ -840,7 +859,9 @@ static int usage(FILE *o, int rc)
         "  service list | status|start|stop|restart|enable|disable NAME\n"
         "  config show | validate | set KEY VALUE | backup | restore --yes\n"
         "  log boot [-n N] | service NAME [-n N]\n"
-        "  device list [block|net|input|graphics|pci] [--all] | info DEVICE | snapshot\n\n"
+        "  device list [block|net|input|graphics|pci] [--all] | info DEVICE | snapshot\n");
+    aether_sys_usage(o);
+    fprintf(o, "\n"
         "Exit: 0 ok, 1 failed, 2 usage, 3 unreachable. health: 0 healthy, 1 degraded, 3 unknown, 4 critical.\n"
         "See docs/cli.md.\n");
     return rc;
@@ -873,6 +894,12 @@ int main(int argc, char **argv)
     if (strcmp(argv[i], "config") == 0)  return cmd_config(argc - i - 1, argv + i + 1);
     if (strcmp(argv[i], "log") == 0)     return cmd_log(argc - i - 1, argv + i + 1);
     if (strcmp(argv[i], "device") == 0)  return cmd_device(argc - i - 1, argv + i + 1);
+    {
+        int rc = aether_sys_command(g_root, argv[i], argc - i - 1, argv + i + 1);
+
+        if (rc >= 0)
+            return rc;
+    }
     fprintf(stderr, "aether: unknown command '%s'\n", argv[i]);
     return usage(stderr, EX_USAGE);
 }

@@ -1,0 +1,8 @@
+# Aether v0.3: User, group and session management service (aipc). Socket: /run/aether/ipc/sessiond.sock (docs/ipc.md).
+NAME=sessiond
+DESCRIPTION=User, group and session management service (aipc)
+TYPE=simple
+EXEC=/bin/aether-sessiond
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user

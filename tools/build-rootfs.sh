@@ -29,7 +29,8 @@ esac
 [[ ${#ROOT} -ge 8 ]] || { echo "refusing short ROOT=$ROOT" >&2; exit 1; }
 
 for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aether" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
-         "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-pkg" "$BIN/aether-net" "$BIN/aether-pm"; do
+         "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-pkg" "$BIN/aether-net" "$BIN/aether-pm" \
+         "$BIN/aether-sessiond" "$BIN/aether-netd" "$BIN/aether-stored"; do
     [[ -x "$f" ]] || { echo "missing $f (run 'make' / 'make busybox')" >&2; exit 1; }
 done
 compgen -G "$SERVICES_DIR/*.conf" >/dev/null \
@@ -95,6 +96,15 @@ install -m 0755 "$BIN/aether"         "$ROOT/bin/aether"
 install -m 0755 "$BIN/aetherctl"      "$ROOT/bin/aetherctl"
 install -m 0755 "$BIN/aether-svcd"    "$ROOT/bin/aether-svcd"
 install -m 0755 "$BIN/assctl"         "$ROOT/bin/assctl"
+# v0.3 userland: three ASS-managed daemons (definitions installed above), the ASS start wrapper that
+# prunes registrations of removed packages, and the directories they own.
+install -m 0755 "$BIN/aether-sessiond" "$ROOT/bin/aether-sessiond"
+install -m 0755 "$BIN/aether-netd"     "$ROOT/bin/aether-netd"
+install -m 0755 "$BIN/aether-stored"   "$ROOT/bin/aether-stored"
+install -m 0755 "$PROJECT/config/aether-svcd-start" "$ROOT/bin/aether-svcd-start"
+mkdir -p "$ROOT/etc/aether/mounts.d" "$ROOT/var/lib/aether/ass/registry" "$ROOT/usr/lib/aether/services" \
+         "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"
+chmod 0755 "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"
 install -m 0755 "$BIN/aether-config"  "$ROOT/bin/aether-config"
 install -m 0755 "$BIN/aether-pkg"     "$ROOT/bin/aether-pkg"
 install -m 0755 "$BIN/aether-net"     "$ROOT/bin/aether-net"

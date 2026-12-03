@@ -23,5 +23,13 @@ Global options go **before** the command. `--root DIR` operates on an offline tr
 | `device list [class] [--all]` | classes `block net input graphics pci`; `--all` includes loop/ram/zram |
 | `device info DEVICE` | all properties of one device |
 | `device snapshot` | writes `/run/aether/devices.json` atomically |
+| `system audit` | read-only permission audit (v0.3); exit 1 on findings. See `security.md` |
+| `user ...` `group ...` `session ...` | identity and sessions via `sessiond` (v0.3, `users-sessions.md`) |
+| `network ...` | observation and profiles via `netd` (v0.3, `networking.md`) |
+| `storage ...` | devices, mounts and definitions via `stored` (v0.3, `storage.md`) |
+| `service available\|register\|unregister\|check\|sync` | package-provided services (v0.3, `package-services.md`) |
+| `ipc list\|ping\|methods` | inspect aipc services |
+
+**v0.3 commands.** Read-only methods go to the daemon over `/run/aether/ipc/NAME.sock` (override with `$AETHER_IPC_DIR`); if the daemon is not running they are answered directly by the CLI and a note is printed. Mutating methods always need the daemon *and* root (exit 3 if the daemon is down; the daemon answers `denied` to non-root). With `--root DIR` every v0.3 command runs in-process against that tree (tests, image builds); `service register|unregister|sync` need root. Deletes need `--yes`. Server-side validation failures (bad name, path, option) exit 2.
 
 Exit codes: 0 ok, 1 failed, 2 usage error, 3 manager unreachable. Service names must match `[A-Za-z0-9_-]{1,63}` and are rejected before any request is sent. Needs root for the manager sockets.

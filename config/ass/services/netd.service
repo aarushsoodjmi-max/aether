@@ -1,0 +1,8 @@
+# Aether v0.3: Network observation and profile service (aipc). Socket: /run/aether/ipc/netd.sock (docs/ipc.md).
+NAME=netd
+DESCRIPTION=Network observation and profile service (aipc)
+TYPE=simple
+EXEC=/bin/aether-netd
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user
