@@ -4,6 +4,14 @@
 # ASS definitions. No host state is touched: everything lives under a temp directory. Needs build/bin (make).
 set -u
 cd "$(dirname "$0")/.."
+
+# This suite exercises privileged user, network, storage and package operations.
+# Refuse a non-root invocation rather than reporting misleading permission failures.
+if [[ $(id -u) -ne 0 ]]; then
+    echo "SKIP: integration-sys.sh requires root (run: sudo bash tests/integration-sys.sh)" >&2
+    exit 77
+fi
+
 B=build/bin
 for f in aether aether-sessiond aether-netd aether-stored assctl; do [[ -x $B/$f ]] || { echo "missing $B/$f (run make)"; exit 2; }; done
 T=$(mktemp -d /tmp/aether-isys-XXXXXX); chmod 755 "$T"
@@ -12,10 +20,11 @@ R=$T/root
 PIDS=()
 cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
-pass=0; fail=0; skip=0
+pass=0; fail=0; skip=0; blocked=0
 ok()   { echo "PASS: $1"; pass=$((pass+1)); }
 bad()  { echo "FAIL: $1"; fail=$((fail+1)); }
 skp()  { echo "SKIPPED: $1"; skip=$((skip+1)); }
+blk()  { echo "BLOCKED BY HOST TEST ENVIRONMENT: $1"; blocked=$((blocked+1)); }
 # check NAME EXPECTED_RC PATTERN CMD...   (pattern is matched against stdout+stderr; "-" = no pattern)
 check() { local n=$1 rc=$2 pat=$3; shift 3; local out; out=$("$@" 2>&1); local r=$?
           if [[ $r -eq $rc ]] && { [[ $pat == - ]] || grep -qE -- "$pat" <<<"$out"; }; then ok "$n"; else bad "$n (rc=$r want $rc; out: ${out:0:300})"; fi; }
@@ -28,7 +37,25 @@ printf 'root:*:19000:0:99999:7:::\n' > "$R/etc/shadow"; chmod 600 "$R/etc/shadow
 : > "$R/proc/self_mountinfo_placeholder"; mkdir -p "$R/proc/self"; : > "$R/proc/self/mountinfo"
 
 echo "== ASS definitions =="
-check "assctl validates every shipped definition" 0 - $B/assctl check config/ass/services
+# Validate the shipped definitions as they are installed into the rootfs.
+# The source checkout is normally owned by the developer, while ASS correctly
+# requires privileged service definitions to be root/manager-owned.
+ASS_STAGE="$T/installed-ass-services"
+mkdir -p "$ASS_STAGE"
+shopt -s nullglob
+ASS_DEFS=(config/ass/services/*.service)
+shopt -u nullglob
+if [[ ${#ASS_DEFS[@]} -eq 0 ]]; then
+  bad "no shipped ASS service definitions found"
+else
+  for def in "${ASS_DEFS[@]}"; do
+    install -o root -g root -m 0644 "$def" "$ASS_STAGE/$(basename "$def")" || {
+      echo "ERROR: could not stage ASS definition: $def" >&2
+      exit 1
+    }
+  done
+  check "assctl validates every shipped definition (root-owned install staging)" 0 - $B/assctl check "$ASS_STAGE"
+fi
 for s in sessiond netd stored; do grep -q "^EXEC=/bin/aether-$s$" config/ass/services/$s.service && ok "$s.service execs /bin/aether-$s" || bad "$s.service exec"; done
 grep -q '^EXEC=/bin/aether-svcd-start$' config/services/ass.conf && ok "ass.conf starts ASS through the sync wrapper" || bad "ass.conf wrapper"
 sh -n config/aether-svcd-start && ok "aether-svcd-start is valid sh" || bad "aether-svcd-start syntax"
@@ -74,7 +101,13 @@ check "user delete --yes --remove-home" 0 - $A user delete alice --yes --remove-
 [[ ! -e "$R/home/alice" ]] && ok "home removed" || bad "home still there"
 check "deleting root refused" 1 - $A user delete root --yes
 
-if [[ $(id -u) -eq 0 ]] && command -v su >/dev/null; then
+# su to nobody must work before these checks can say anything about Aether: on a host where nobody has an
+# expired/locked account, su fails before aether runs, and that is NOT an Aether permission result. Such a
+# host is reported as BLOCKED (never edit /etc/shadow or unlock nobody to get around it).
+nobody_usable() { su -s /bin/sh nobody -c true >/dev/null 2>&1; }
+if [[ $(id -u) -eq 0 ]] && command -v su >/dev/null && ! nobody_usable; then
+  blk "privilege-separation checks (7 commands as uid nobody): 'su nobody' fails on this host before reaching aether; these are not Aether permission failures"
+elif [[ $(id -u) -eq 0 ]] && command -v su >/dev/null; then
   echo "== privilege separation (unprivileged caller, uid nobody) =="
   cp "$B/aether" "$T/aether-nobody" && chmod 755 "$T/aether-nobody"; NA=$T/aether-nobody   # copy: the build tree may sit under a directory nobody cannot enter
   chmod 755 "$T"
@@ -163,5 +196,10 @@ check "unknown command still usage error" 2 - $A frobnicate
 check "existing: config validate usage unchanged" 0 - bash -c "$A --help"
 
 echo
-echo "integration-sys: $pass passed, $fail failed, $skip skipped"
-[[ $fail -eq 0 ]]
+echo "integration-sys: $pass passed, $fail failed, $skip skipped, $blocked blocked by host environment"
+if [[ $fail -ne 0 ]]; then
+  echo "RESULT: FAIL" >&2
+  exit 1
+fi
+echo "RESULT: PASS (with $skip skipped and $blocked host-blocked)"
+exit 0

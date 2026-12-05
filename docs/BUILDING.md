@@ -39,6 +39,7 @@ ASS_SERVICES_DIR=dir tools/build-rootfs.sh   # use other *.service definitions (
 ```
 make                                   # also builds aether-sessiond, aether-netd, aether-stored
 make build/test/test_ipc build/test/test_users build/test/test_netmgr build/test/test_storage build/test/test_svcreg   # all part of `make unit`
+bash tests/integration-daemons.sh      # sessiond/netd/stored under real init+ASS in a namespace (needs root, BusyBox); part of `make integration`
 bash tests/integration-sys.sh          # daemons + CLI against a fake root; part of `make integration`; no host state touched
 ```
 `make unit` / `make integration` also need libsodium (package manager tests); the v0.3 tests do not.

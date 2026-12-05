@@ -87,4 +87,15 @@ typedef void (*AInitReapFn)(pid_t pid, int status, void *ctx);
 /* Collect every terminated child without blocking. Returns how many. */
 int ainit_reap_children(AInitReapFn fn, void *ctx);
 
+/* ---- service signalling ---- */
+
+/*
+ * Deliver sig to a service: to its process group when it leads one, otherwise to
+ * the process itself. Exactly one delivery is ever attempted successfully, so a
+ * service that is its own group leader (like the service manager, which treats a
+ * second SIGTERM as "kill everything now") never sees the signal twice.
+ * Returns the number of deliveries that succeeded (1, or 0 if the target is gone).
+ */
+int ainit_signal_service(pid_t pid, int sig);
+
 #endif

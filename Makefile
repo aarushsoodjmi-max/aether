@@ -241,6 +241,7 @@ integration: all $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-
 	tests/integration-ass.sh
 	bash tests/integration-core.sh
 	bash tests/integration-sys.sh
+	bash tests/integration-daemons.sh
 
 test: unit integration pm-test
 

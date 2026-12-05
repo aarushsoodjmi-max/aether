@@ -168,6 +168,9 @@ lastn() { grep -n -- "^$1-down\$" <<<"$ORDER" | tail -1 | cut -d: -f1; }
 la=$(lastn app); lw=$(lastn web); ld=$(lastn db)
 [[ -n $la && -n $lw && -n $ld && $la -lt $lw && $lw -lt $ld ]] && ok "final shutdown order: dependents before dependencies (app < web < db)" || bad "shutdown order: app=$la web=$lw db=$ld ($(grep down <<<"$ORDER" | tr '\n' ' '))"
 has "$LOG" "aether-svcd: shutdown complete" && ok "ASS completed its shutdown before init powered off" || bad "ASS shutdown completion"
+# regression: init once sent SIGTERM twice (group + pid) to ASS, and ASS treats a second TERM as "force", so an ordered
+# shutdown randomly became a SIGKILL of every service (no *-down lines, wrong order).
+! has "$LOG" "forced shutdown" && ok "orderly shutdown was not escalated to SIGKILL (init signals ASS once)" || bad "ASS shutdown was forced"
 compgen -G "$R/run/aether/ass/*.pid" >/dev/null && bad "pid files removed at shutdown" || ok "service pid files removed at shutdown"
 
 # ---- 2. ASS missing: boot must not be compromised ----

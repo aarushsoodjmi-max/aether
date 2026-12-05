@@ -70,6 +70,12 @@ Details: `ipc.md`, `security.md`, `users-sessions.md`, `networking.md`, `storage
 * Tests: `test_ipc`, `test_users`, `test_netmgr`, `test_storage`, `test_svcreg` (in `make unit`), `integration-sys.sh` (in `make integration`).
 * `tools/build-rootfs.sh` installs the new binaries, wrapper and state directories.
 
+**Integration pass (runtime verification)**
+* Fixed: `src/core/init.c` signalled a service with `kill(-pid)` and then `kill(pid)`. For a process-group leader such as ASS that is two SIGTERMs, and ASS treats a second TERM as "force", so an ordered shutdown was intermittently turned into SIGKILL of every service (no `*-down`, wrong order; `integration-ass` failed about 50% of runs). New `ainit_signal_service()` (`src/core/initlib.c`) delivers once: to the group if the target leads one, else to the pid. Tests: `test_initlib` (9 new checks), `integration-ass` asserts no `forced shutdown` on a normal poweroff.
+* Added `tests/integration-daemons.sh` (in `make integration`): sessiond/netd/stored from the shipped definitions under real init + ASS.
+* `tests/integration-sys.sh`: privilege-separation checks report BLOCKED BY HOST TEST ENVIRONMENT when `su nobody` is unusable.
+* Not changed: any desktop component.
+
 **Changed (existing files)**: `src/cli/aether.c` (dispatch, usage, `service` hook, `system audit`/`status` hook), `config/services/ass.conf` (`EXEC=/bin/aether-svcd-start`), `config/gui/aether-session`, `Makefile`, `tools/build-rootfs.sh`, docs. Nothing removed; no existing test deleted or weakened.
 
 **Not done / limits**: no password login (accounts are locked), no live network configuration, no formatting/partitioning, no QEMU or hardware evidence. See `STATUS.md`.

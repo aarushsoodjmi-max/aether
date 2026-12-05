@@ -353,6 +353,61 @@ static void test_orphans(void)
     CHECK(rc == 0, "orphaned grandchild re-parented to init is reaped with its exit status");
 }
 
+static void test_signal_service(void)
+{
+    int fds[2];
+    pid_t leader, member;
+    char b;
+
+    /* A group leader that counts deliveries: SIGTERM is blocked and read via signalfd-less
+     * sigtimedwait, so every delivery is observable. The helper must make exactly one. */
+    CHECK(ainit_signal_service(0, SIGTERM) == 0 && ainit_signal_service(1, SIGTERM) == 0,
+          "signal_service: pid 0 and 1 are never signalled");
+    CHECK(pipe(fds) == 0, "signal_service: pipe");
+    leader = fork();
+    if (leader == 0) {
+        sigset_t set;
+        struct timespec ts = { 0, 300 * 1000 * 1000 };
+        int n = 0;
+
+        setpgid(0, 0);
+        sigemptyset(&set); sigaddset(&set, SIGTERM);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+        (void)write(fds[1], "r", 1);                 /* ready */
+        while (sigtimedwait(&set, NULL, &ts) == SIGTERM)
+            n++;
+        b = (char)('0' + n);
+        (void)write(fds[1], &b, 1);
+        _exit(0);
+    }
+    CHECK(leader > 0 && read(fds[0], &b, 1) == 1, "signal_service: leader ready");
+    CHECK(ainit_signal_service(leader, SIGTERM) == 1, "signal_service: group leader signalled once");
+    CHECK(read(fds[0], &b, 1) == 1 && b == '1', "signal_service: group leader received exactly one SIGTERM");
+    waitpid(leader, NULL, 0);
+
+    /* A process that is not a group leader (stays in our group) is signalled directly. */
+    member = fork();
+    if (member == 0) {
+        sigset_t set;
+        struct timespec ts = { 2, 0 };
+
+        sigemptyset(&set); sigaddset(&set, SIGTERM);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+        (void)write(fds[1], "r", 1);
+        _exit(sigtimedwait(&set, NULL, &ts) == SIGTERM ? 0 : 9);
+    }
+    CHECK(member > 0 && read(fds[0], &b, 1) == 1, "signal_service: non-leader ready");
+    CHECK(ainit_signal_service(member, SIGTERM) == 1, "signal_service: non-leader signalled directly");
+    {
+        int st = 0;
+
+        waitpid(member, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "signal_service: non-leader received SIGTERM");
+    }
+    CHECK(ainit_signal_service(leader, SIGTERM) == 0, "signal_service: reaped pid -> 0 deliveries");
+    close(fds[0]); close(fds[1]);
+}
+
 int main(void)
 {
     snprintf(tmp, sizeof(tmp), "/tmp/aether-initlib-XXXXXX");
@@ -366,6 +421,7 @@ int main(void)
     test_console();
     test_reaping();
     test_orphans();
+    test_signal_service();
 
     char cmd[320];
     snprintf(cmd, sizeof(cmd), "rm -rf -- '%s'", tmp);

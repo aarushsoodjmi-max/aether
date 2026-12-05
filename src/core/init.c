@@ -113,8 +113,7 @@ static void stop_service(AetherService *s)
     long long deadline = service_now_ms() + grace_ms;
     int killed = 0;
 
-    kill(-s->pid, SIGTERM);
-    kill(s->pid, SIGTERM);
+    ainit_signal_service(s->pid, SIGTERM);   /* once: ASS treats a second TERM as "force" */
 
     for (;;) {
         pid_t r = waitpid(s->pid, NULL, WNOHANG);
@@ -123,8 +122,7 @@ static void stop_service(AetherService *s)
         if (!killed && service_now_ms() >= deadline) {
             fprintf(stderr, "Aether: %s ignored SIGTERM; sending SIGKILL\n",
                     s->name);
-            kill(-s->pid, SIGKILL);
-            kill(s->pid, SIGKILL);
+            ainit_signal_service(s->pid, SIGKILL);
             killed = 1;
         }
         msleep(20);

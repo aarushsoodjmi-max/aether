@@ -251,3 +251,12 @@ int ainit_reap_children(AInitReapFn fn, void *ctx)
         return n;                       /* 0: none ready, <0: no children */
     }
 }
+
+int ainit_signal_service(pid_t pid, int sig)
+{
+    if (pid <= 1)
+        return 0;
+    if (kill(-pid, sig) == 0)           /* pid leads a group: this reaches pid too */
+        return 1;
+    return kill(pid, sig) == 0 ? 1 : 0; /* not a group leader (or already gone) */
+}
