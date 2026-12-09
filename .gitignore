@@ -1,30 +1,22 @@
+# ---- build outputs --------------------------------------------------------------------------
 build/
 
-# Linux kernel temporary build artifacts
-src/kernel/linux-*/.tmp_vmlinux*
-src/kernel/linux-*/vmlinux*
+# ---- third-party archives and sources fetched at build time (Phase 0, P0.1/P0.2) ------------
+# Pinned by checksums/sources.sha256, config/*.lock and fetched by tools/fetch-*.sh into dl/
+# (verified before use). BusyBox and the kernel are extracted under build/src and build/kernel-src,
+# never into the tracked tree. Do not commit upstream tarballs, extracted trees or .deb files.
+dl/
+/mirror/
+/src/packages/
+/src/kernel/
+*.tar.bz2
+*.tar.gz
+*.tar.xz
+*.deb
+*.whl
 
-# Linux kernel generated build artifacts
-src/kernel/linux-7.2.10/**/*.o
-src/kernel/linux-7.2.10/**/*.a
-src/kernel/linux-7.2.10/**/*.ko
-src/kernel/linux-7.2.10/**/*.cmd
-src/kernel/linux-7.2.10/**/*.mod
-src/kernel/linux-7.2.10/**/*.mod.c
-src/kernel/linux-7.2.10/**/*.order
-src/kernel/linux-7.2.10/**/*.symvers
-src/kernel/linux-7.2.10/Module.symvers
-src/kernel/linux-7.2.10/modules.order
-src/kernel/linux-7.2.10/.tmp_*
-src/kernel/linux-7.2.10/vmlinux
-src/kernel/linux-7.2.10/vmlinux.*
-src/kernel/linux-7.2.10/arch/x86/boot/bzImage
-src/kernel/linux-7.2.10/arch/x86/boot/vmlinux.bin
-src/kernel/linux-7.2.10/arch/x86/boot/compressed/vmlinux*
-src/kernel/linux-7.2.10/arch/x86/boot/compressed/piggy.o
+# ---- local tooling output ---------------------------------------------------------------------
 __pycache__/
+*.pyc
 *.o
 graphify-out/
-
-# Linux kernel source trees are maintained outside this repository.
-/src/kernel/linux-*/

@@ -102,6 +102,13 @@ static int order_services(AetherService *services, int count,
     }
 
     memcpy(services, sorted, (size_t)count * sizeof(sorted[0]));
+    /* The copied name/program pointers still point into the (now dead) stack array 'sorted'; re-point them at
+     * the storage inside each destination element. (Found by AddressSanitizer stack-use-after-return once
+     * test_service_order was built with sanitizers in Phase 0.) */
+    for (int i = 0; i < count; i++) {
+        services[i].name = services[i].name_storage;
+        services[i].program = services[i].program_storage;
+    }
     return 0;
 }
 

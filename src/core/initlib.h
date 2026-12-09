@@ -98,4 +98,24 @@ int ainit_reap_children(AInitReapFn fn, void *ctx);
  */
 int ainit_signal_service(pid_t pid, int sig);
 
+/* ---- root handoff (initramfs -> persistent root) ---- */
+
+/* Read a kernel cmdline value for key (e.g. "root"). Returns 1 if found. */
+int ainit_cmdline_get(const char *cmdline, const char *key, char *out, size_t outsz);
+
+/*
+ * Resolve root= value (path, UUID=..., LABEL=..., PARTUUID=...) to a device node path.
+ * Scans /sys/block and reads superblock UUID/LABEL when needed.
+ * Returns 1 on success.
+ */
+int ainit_resolve_root(const char *spec, char *dev, size_t devsz);
+
+/*
+ * Mount new root, move /dev,/proc,/sys,/run into it, switch_root and exec init.
+ * On success does not return. On failure returns -1 (caller continues in initramfs).
+ */
+int ainit_handoff_root(const char *root_spec, const char *rootfstype,
+                       const char *rootflags, const char *init_path,
+                       const char *cmdline);
+
 #endif

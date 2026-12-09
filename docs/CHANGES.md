@@ -1,5 +1,29 @@
 # Change report
 
+> Counts quoted in the older sections below are snapshots from when each section was written. `docs/STATUS.md` is the single
+> authority on current test totals and evidence levels.
+
+## Phase 0 - Baseline hardening (P0.1-P0.9)
+| Task | Change |
+|---|---|
+| P0.1 | libsodium, glibc runtime, BusyBox, kernel and the QEMU test environment are all pinned with checksums (`config/*.lock`, `config/sources.sha256`, `config/source-urls.lock`); one verified-fetch library (`tools/lib/fetch.sh`, `pins.sh`). See `dependencies.md`. The test-env resolver was fixed to use an isolated empty dpkg status and the test-env lock was completed with the full QEMU runtime dependency closure (including missing `libsasl2-2`/`libnettle8t64`/`libhogweed6t64`/`libfuse3-3`); setup is self-contained (extracted ld-linux + project-local lib path) and has narrow recovery for stale root-owned generated dirs. |
+| P0.2 | BusyBox and kernel sources are fetched at build time (`tools/fetch-sources.sh`) instead of committed; `src/packages/busybox-*` removed; `.gitignore` rewritten. |
+| P0.3 | `qemu-0.0.0a1-py3-none-any.whl` and stray `__pycache__` removed; `tools/check-pins.sh` enforces a root-directory allowlist. |
+| P0.4 | `tools/mirror.sh` (`populate`, `import`, `verify`, `status`); resolution order cache, seed dirs, `AETHER_MIRROR`, upstream; `AETHER_OFFLINE=1` forbids network. |
+| P0.5 | Hardware claims are recorded as owner-reported/unrecorded; `tools/record-hw-evidence.sh` and `docs/evidence/README.md` define how to close this. |
+| P0.6 | `STATUS.md` rewritten from measured values; conflicting counts and stale statements removed (table in STATUS). |
+| P0.7 | `tools/ci.sh` + `.github/workflows/ci.yml` (lint, build-unit, integration, qemu, repro, offline, nightly mirror-health). All unit tests now run with ASan+UBSan; `make unit-san` makes UBSan fatal; `tools/check-test-wiring.sh` fails if a test is not wired in. |
+| P0.8 | `aether-pkg` retired after `tests/test_pm_legacy_parity.sh` (36 checks) mapped all 34 of its checks onto `aether-pm`; mapping in `legacy-aether-pkg-retirement.md`. `tests/test_pkg.sh` was deleted as part of that retirement (not weakened in place); tag the last commit containing it before merging. |
+| P0.9 | `tools/repro-check.sh`: two clean builds in different dirs/TZ/locale/`-j` give identical initramfs, compat repo and binaries (39 artifacts). |
+
+Defects found and fixed by this work:
+1. `aether-pm install ./local.aether` failed with `internal: local package not found` when no repository offered the same name=version (compared pointers instead of paths). `src/pm/main.c`.
+2. `order_services()` kept `name`/`program` pointers into a dead stack array (stack-use-after-return), found by ASan after `test_service_order`, `test_service_load` and `test_config` were built sanitized. `src/core/service_order.c`.
+3. Three sources of build non-determinism: checkout path in compat test binaries, `ldconfig` `aux-cache` in the image, wall-clock index timestamp (now `AETHER_INDEX_TIMESTAMP`).
+4. The pinned glibc 2.39-0ubuntu8.9 debs are no longer served by Ubuntu, and the QEMU stand-in kernel had drifted to 7.0.0-44. Mirror and pinned test environment added.
+
+Known limits: upstream BusyBox/kernel URLs and the pinned kernel build were not exercisable from the development sandbox; the GitHub workflow has not run on real runners; hardware evidence is still to be recorded. See `STATUS.md`.
+
 Starting point: the supplied `aether-updated` project (init/service manager, legacy `.apkg` manager, static BusyBox initramfs). Its baseline was
 reproduced first: clean `-Werror` build, 157 passing checks, and (new) a first real QEMU boot.
 
@@ -29,8 +53,8 @@ Existing behaviour preserved: base image still boots (6/6 QEMU checks), all 157 
 1. **Run `make kernel` and boot the project's own kernel** (and build GPU/input drivers in). Nothing here is hardware-evidence.
 2. **Real-hardware bring-up on the HD 520 laptop**: i915 + firmware, touchpad/keyboard drivers, storage; then disk root + `switch_root`.
 3. Wayland (or X11) compatibility layer so existing Linux GUI applications can draw; then try representative apps (the compat claim is still limited to small CLI-style programs).
-4. Build glibc from source into native `.aether` packages; add a loader-cache trigger; mirror the pinned upstream archives.
-5. Package manager: maintainer-script/trigger design, config-file handling, key revocation + index expiry + per-repo key binding, HTTP(S) transport tests, retire `aether-pkg`.
+4. Build glibc from source into native `.aether` packages; add a loader-cache trigger. (Mirroring the pinned archives: done in Phase 0.)
+5. Package manager: maintainer-script/trigger design, config-file handling, key revocation + index expiry + per-repo key binding, HTTP(S) transport tests. (`aether-pkg` retired in Phase 0.)
 6. Compositor: privilege separation (not root), damage tracking/vsync, resize, text-entry widget, more input layouts.
 
 ## Aether Aurora desktop (GUI redesign)

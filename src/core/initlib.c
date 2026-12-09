@@ -1,16 +1,22 @@
 #define _GNU_SOURCE
 #include "initlib.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef PROC_SUPER_MAGIC
@@ -259,4 +265,247 @@ int ainit_signal_service(pid_t pid, int sig)
     if (kill(-pid, sig) == 0)           /* pid leads a group: this reaches pid too */
         return 1;
     return kill(pid, sig) == 0 ? 1 : 0; /* not a group leader (or already gone) */
+}
+
+/* ---- root handoff ---- */
+
+int ainit_cmdline_get(const char *cmdline, const char *key, char *out, size_t outsz)
+{
+    size_t klen;
+    const char *p;
+
+    if (!cmdline || !key || !out || outsz == 0) return 0;
+    out[0] = '\0';
+    klen = strlen(key);
+    for (p = cmdline; *p; ) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (!*p) break;
+        const char *tok = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+        size_t tlen = (size_t)(p - tok);
+        if (tlen > klen + 1 && strncmp(tok, key, klen) == 0 && tok[klen] == '=') {
+            size_t vlen = tlen - klen - 1;
+            if (vlen >= outsz) vlen = outsz - 1;
+            memcpy(out, tok + klen + 1, vlen);
+            out[vlen] = '\0';
+            return 1;
+        }
+    }
+    return 0;
+}
+
+
+static void uuid_to_str(const unsigned char u[16], char out[37])
+{
+    static const char *hex = "0123456789abcdef";
+    int j = 0;
+    static const int dashes[] = {4,6,8,10,-1};
+    int di = 0;
+    for (int i = 0; i < 16; i++) {
+        out[j++] = hex[(u[i] >> 4) & 0xf];
+        out[j++] = hex[u[i] & 0xf];
+        if (dashes[di] == i + 1) { out[j++] = '-'; di++; }
+    }
+    out[j] = '\0';
+}
+
+static int read_ext4_id(const char *dev, char *uuid, size_t uuidsz, char *label, size_t labelsz)
+{
+    unsigned char sb[512];
+    int fd = open(dev, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    /* ext4 superblock starts at offset 1024 */
+    if (lseek(fd, 1024, SEEK_SET) != 1024 || read(fd, sb, sizeof(sb)) != (ssize_t)sizeof(sb)) {
+        close(fd); return 0;
+    }
+    close(fd);
+    unsigned short magic = (unsigned short)(sb[0x38] | (sb[0x39] << 8));
+    if (magic != 0xEF53) return 0;
+    if (uuid && uuidsz >= 37) uuid_to_str(sb + 0x68, uuid);
+    if (label && labelsz > 0) {
+        size_t n = 16;
+        if (n >= labelsz) n = labelsz - 1;
+        memcpy(label, sb + 0x78, n);
+        label[n] = '\0';
+        while (n > 0 && (label[n-1] == ' ' || label[n-1] == '\0')) { label[n-1] = '\0'; n--; }
+    }
+    return 1;
+}
+
+static int streq_nocase(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+static int try_resolve_by_id(const char *kind, const char *value, char *dev, size_t devsz)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    snprintf(path, sizeof(path), "/dev/disk/by-%s/%s", kind, value);
+    if (stat(path, &st) == 0) {
+        char *rp = realpath(path, NULL);
+        if (rp) {
+            snprintf(dev, devsz, "%s", rp);
+            free(rp);
+            return 1;
+        }
+        snprintf(dev, devsz, "%s", path);
+        return 1;
+    }
+    return 0;
+}
+
+static int scan_dev_match(const char *want_uuid, const char *want_label, char *dev, size_t devsz)
+{
+    static const char *dirs[] = { "/dev", NULL };
+    for (int di = 0; dirs[di]; di++) {
+        DIR *d = opendir(dirs[di]);
+        if (!d) continue;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            char path[PATH_MAX];
+            struct stat st;
+            if (de->d_name[0] == '.') continue;
+            snprintf(path, sizeof(path), "%s/%s", dirs[di], de->d_name);
+            if (stat(path, &st) != 0 || !S_ISBLK(st.st_mode)) continue;
+            char uuid[37] = "", label[17] = "";
+            if (!read_ext4_id(path, uuid, sizeof(uuid), label, sizeof(label))) continue;
+            if (want_uuid && want_uuid[0] && streq_nocase(uuid, want_uuid)) {
+                snprintf(dev, devsz, "%s", path); closedir(d); return 1;
+            }
+            if (want_label && want_label[0] && strcmp(label, want_label) == 0) {
+                snprintf(dev, devsz, "%s", path); closedir(d); return 1;
+            }
+        }
+        closedir(d);
+    }
+    return 0;
+}
+
+int ainit_resolve_root(const char *spec, char *dev, size_t devsz)
+{
+    struct stat st;
+    if (!spec || !*spec || !dev || devsz == 0) return 0;
+    if (strncmp(spec, "/dev/", 5) == 0) {
+        if (stat(spec, &st) == 0) { snprintf(dev, devsz, "%s", spec); return 1; }
+        return 0;
+    }
+    if (strncmp(spec, "UUID=", 5) == 0) {
+        const char *v = spec + 5;
+        if (try_resolve_by_id("uuid", v, dev, devsz)) return 1;
+        return scan_dev_match(v, NULL, dev, devsz);
+    }
+    if (strncmp(spec, "LABEL=", 6) == 0) {
+        const char *v = spec + 6;
+        if (try_resolve_by_id("label", v, dev, devsz)) return 1;
+        return scan_dev_match(NULL, v, dev, devsz);
+    }
+    if (strncmp(spec, "PARTUUID=", 9) == 0) {
+        const char *v = spec + 9;
+        return try_resolve_by_id("partuuid", v, dev, devsz);
+    }
+    return 0;
+}
+
+static int move_mount_api(const char *src, const char *dst)
+{
+    if (mount(src, dst, NULL, MS_MOVE, NULL) == 0) return 0;
+    return -1;
+}
+
+int ainit_handoff_root(const char *root_spec, const char *rootfstype,
+                       const char *rootflags, const char *init_path,
+                       const char *cmdline)
+{
+    char dev[PATH_MAX] = "";
+    char newroot[] = "/newroot";
+    const char *fstype = (rootfstype && *rootfstype) ? rootfstype : "ext4";
+    const char *initp = (init_path && *init_path) ? init_path : "/sbin/init";
+    unsigned long flags = 0;
+    char data[256] = "";
+    (void)cmdline;
+
+    if (!root_spec || !*root_spec) return -1;
+
+    /* wait for device (rootwait behavior: short bounded retry) */
+    for (int i = 0; i < 50; i++) {
+        if (ainit_resolve_root(root_spec, dev, sizeof(dev))) break;
+        struct timespec ts = {0, 100000000L};
+        nanosleep(&ts, NULL);
+    }
+    if (dev[0] == '\0') {
+        fprintf(stderr, "Aether: init: cannot resolve root=%s\n", root_spec);
+        return -1;
+    }
+
+    if (ainit_mkdir_p(newroot, 0755) != 0) {
+        fprintf(stderr, "Aether: init: cannot create %s: %s\n", newroot, strerror(errno));
+        return -1;
+    }
+
+    /* parse rootflags (minimal: ro/rw) */
+    if (rootflags && *rootflags) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s", rootflags);
+        for (char *t = strtok(tmp, ","); t; t = strtok(NULL, ",")) {
+            if (strcmp(t, "ro") == 0) flags |= MS_RDONLY;
+            else if (strcmp(t, "rw") == 0) { /* default */ }
+            else {
+                size_t l = strlen(data);
+                if (l + strlen(t) + 2 < sizeof(data)) {
+                    if (l) data[l++] = ',';
+                    strcpy(data + l, t);
+                }
+            }
+        }
+    }
+
+    if (mount(dev, newroot, fstype, flags, data[0] ? data : NULL) != 0) {
+        fprintf(stderr, "Aether: init: mount root %s (%s) on %s failed: %s\n",
+                dev, fstype, newroot, strerror(errno));
+        return -1;
+    }
+    printf("Aether: init: mounted root %s (%s) on %s\n", dev, fstype, newroot);
+    fflush(stdout);
+
+    /* ensure mount points exist on new root */
+    ainit_mkdir_p("/newroot/dev", 0755);
+    ainit_mkdir_p("/newroot/proc", 0555);
+    ainit_mkdir_p("/newroot/sys", 0555);
+    ainit_mkdir_p("/newroot/run", 0755);
+
+    /* move API filesystems */
+    if (move_mount_api("/dev", "/newroot/dev") != 0)
+        fprintf(stderr, "Aether: init: move-mount /dev failed: %s\n", strerror(errno));
+    if (move_mount_api("/proc", "/newroot/proc") != 0)
+        fprintf(stderr, "Aether: init: move-mount /proc failed: %s\n", strerror(errno));
+    if (move_mount_api("/sys", "/newroot/sys") != 0)
+        fprintf(stderr, "Aether: init: move-mount /sys failed: %s\n", strerror(errno));
+    if (move_mount_api("/run", "/newroot/run") != 0)
+        fprintf(stderr, "Aether: init: move-mount /run failed: %s\n", strerror(errno));
+
+    /* switch_root: try busybox applet/symlink first */
+    char *const argv_sr[] = { "switch_root", newroot, (char *)initp, NULL };
+    execv("/bin/switch_root", argv_sr);
+    char *const argv_sr2[] = { "switch_root", newroot, (char *)initp, NULL };
+    execv("/sbin/switch_root", argv_sr2);
+
+    /* manual fallback: chroot + exec init */
+    if (chdir(newroot) != 0 || mount(".", "/", NULL, MS_MOVE, NULL) != 0) {
+        fprintf(stderr, "Aether: init: switch_root fallback failed: %s\n", strerror(errno));
+        return -1;
+    }
+    if (chroot(".") != 0 || chdir("/") != 0) {
+        fprintf(stderr, "Aether: init: chroot failed: %s\n", strerror(errno));
+        return -1;
+    }
+    char *const argv_init[] = { (char *)initp, NULL };
+    execv(initp, argv_init);
+    fprintf(stderr, "Aether: init: exec %s failed: %s\n", initp, strerror(errno));
+    return -1;
 }

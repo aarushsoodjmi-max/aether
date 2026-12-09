@@ -1,35 +1,65 @@
 # Aether OS top-level build.
 #   make            build Aether binaries and tools        (build/bin)
 #   make test       unit tests + integration tests
-#   make busybox    build the pinned BusyBox                (build/bin/busybox)
+#   make deps       fetch + verify every pinned third-party archive into dl/   (docs/dependencies.md)
+#   make busybox    build the pinned BusyBox                (build/bin/busybox; source is fetched, not committed)
 #   make initramfs  build rootfs and initramfs image
 #   make kernel     build the Linux kernel (needs KERNEL_SRC, see docs)
 #   make qemu       boot the image in QEMU
+#   make unit-san   unit tests rebuilt with ASan+UBSan (UB is fatal) into build/test-san
+#   make check-pins / mirror / mirror-verify / repro-check   Phase 0 hygiene tools
 #   make clean
 CC      ?= gcc
 WERROR  ?= -Werror
 WARN    := -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes
 CFLAGS  ?= -O2
-CFLAGS  += -std=gnu11 $(WARN) $(WERROR)
+# -ffile-prefix-map: no absolute build path ends up in any binary (reproducible-build check, tools/repro-check.sh).
+CFLAGS  += -std=gnu11 $(WARN) $(WERROR) -ffile-prefix-map=$(CURDIR)=.
 LDFLAGS ?= -static
 
 B  := build/bin
 T  := build/test
 C  := src/core
 
+# Sanitizer flags for unit tests (all new C code must be built with these; tools/check-test-wiring.sh enforces it).
+SAN     := -g -fsanitize=address,undefined
+
 # Reproducible: no timestamps embedded by this build.
 export SOURCE_DATE_EPOCH ?= 0
 
 BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
-        $(B)/mkinitramfs $(B)/aether-pkg $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(GUIBINS)
+        $(B)/mkinitramfs $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(GUIBINS)
 
-.PHONY: all test unit ass-unit integration busybox rootfs initramfs kernel qemu \
+.PHONY: all test unit unit-san ass-unit integration busybox rootfs initramfs kernel qemu \
+        deps deps-status mirror mirror-verify check-pins check-wiring repro-check lint \
         qemu-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
-        compat-chroot-test compat-qemu-test clean distclean
+        compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test clean distclean
 all: $(BINS)
 
 $(B) $(T):
 	mkdir -p $@
+
+# --- third-party inputs (Phase 0): every archive is pinned by checksum; see docs/dependencies.md ---
+# make deps                      fetch everything pinned into dl/ (cache -> $$AETHER_MIRROR -> upstream)
+# AETHER_OFFLINE=1 make ...      never touch the network (needs a populated dl/ or AETHER_MIRROR)
+deps:
+	tools/mirror.sh fetch
+deps-status:
+	tools/mirror.sh status
+# make mirror MIRROR_DIR=/path   write a verified mirror (all pinned files + SHA256SUMS) for offline/CI use
+mirror:
+	@test -n "$(MIRROR_DIR)" || { echo "usage: make mirror MIRROR_DIR=/path/to/mirror" >&2; exit 2; }
+	tools/mirror.sh populate "$(MIRROR_DIR)"
+mirror-verify:
+	@test -n "$(MIRROR_DIR)" || { echo "usage: make mirror-verify MIRROR_DIR=/path/to/mirror" >&2; exit 2; }
+	tools/mirror.sh verify "$(MIRROR_DIR)"
+check-pins:
+	tools/check-pins.sh
+check-wiring:
+	tools/check-test-wiring.sh
+repro-check:
+	tools/repro-check.sh
+lint: check-pins check-wiring
 
 INITSRC := $(C)/init.c $(C)/initlib.c $(C)/service.c $(C)/service_order.c $(C)/config.c $(C)/alog.c $(C)/bootstate.c
 INITHDR := $(C)/initlib.h $(C)/service.h $(C)/config.h $(C)/alog.h $(C)/bootstate.h
@@ -76,9 +106,6 @@ $(B)/aether: $(CLISRC) src/cli/aether_sys.h src/hw/hw.h $(ASSHDR) src/core/confi
 
 $(B)/mkinitramfs: tools/mkinitramfs.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
-
-$(B)/aether-pkg: src/pkg/aether-pkg.c src/pkg/sha256.c src/pkg/sha256.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/pkg -o $@ src/pkg/aether-pkg.c src/pkg/sha256.c
 
 # --- aether-pm: native .aether package manager (libsodium, pinned in config/build-deps.lock) ---
 SODIUM  := build/deps/root/usr/lib/x86_64-linux-gnu/libsodium.a
@@ -161,9 +188,9 @@ $(T)/test_initlib: tests/test_initlib.c $(C)/initlib.c $(C)/initlib.h | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_initlib.c $(C)/initlib.c
 
 $(T)/test_service_order: tests/test_service_order.c $(C)/service_order.c $(C)/service.h | $(T)
-	$(CC) $(CFLAGS) -o $@ tests/test_service_order.c $(C)/service_order.c
+	$(CC) $(CFLAGS) $(SAN) -o $@ tests/test_service_order.c $(C)/service_order.c
 $(T)/test_service_load: tests/test_service_load.c $(C)/service.c $(C)/service_order.c $(C)/service.h | $(T)
-	$(CC) $(CFLAGS) -o $@ tests/test_service_load.c $(C)/service.c $(C)/service_order.c
+	$(CC) $(CFLAGS) $(SAN) -o $@ tests/test_service_load.c $(C)/service.c $(C)/service_order.c
 
 $(T)/test_alog: tests/test_alog.c $(C)/alog.c $(C)/alog.h $(C)/config.h | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_alog.c $(C)/alog.c
@@ -175,7 +202,7 @@ $(T)/test_hw: tests/test_hw.c src/hw/hw.c src/hw/hw.h | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -Isrc/hw -o $@ tests/test_hw.c src/hw/hw.c
 
 $(T)/test_config: tests/test_config.c $(C)/config.c $(C)/config.h $(C)/service.c $(C)/service_order.c $(C)/service.h | $(T)
-	$(CC) $(CFLAGS) -o $@ tests/test_config.c $(C)/config.c $(C)/service.c $(C)/service_order.c
+	$(CC) $(CFLAGS) $(SAN) -o $@ tests/test_config.c $(C)/config.c $(C)/service.c $(C)/service_order.c
 
 # Aether System Services unit tests (sanitizers; the manager suite runs real processes).
 ASSTEST := $(T)/test_ass_def $(T)/test_ass_graph $(T)/test_ass_mgr
@@ -222,6 +249,14 @@ unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config
 	$(T)/test_pm_unit
 	$(T)/test_gui_unit
 
+# unit-san: the whole unit suite rebuilt into build/test-san, with UBSan findings made fatal (the default
+# -fsanitize build only prints "runtime error" and carries on, so a plain `make unit` can hide undefined behaviour).
+unit-san:
+	$(MAKE) T=build/test-san unit
+	@echo "unit-san: no sanitizer report on any run"
+unit-san: export UBSAN_OPTIONS = halt_on_error=1:print_stacktrace=1
+unit-san: export ASAN_OPTIONS = detect_leaks=1:strict_string_checks=1
+
 GUITEST_SRC := src/gui/gfx.c src/gui/font8x16.c src/gui/font.c src/gui/fontdata.c src/gui/icons.c src/gui/wallpaper.c src/gui/appmeta.c src/gui/proto.c src/gui/wm.c src/gui/input.c src/gui/term_vt.c src/gui/fm_core.c src/gui/ctxmenu.c src/gui/ui.c
 $(T)/test_gui_unit: tests/test_gui_unit.c $(GUITEST_SRC) $(GUIHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-result -Wno-misleading-indentation -Isrc/gui -fsanitize=address,undefined -o $@ tests/test_gui_unit.c $(GUITEST_SRC) -lm
@@ -229,13 +264,16 @@ $(T)/test_gui_unit: tests/test_gui_unit.c $(GUITEST_SRC) $(GUIHDR) | $(T)
 $(T)/test_pm_unit: tests/test_pm_unit.c $(PMSRC) $(PMHDR) $(SODIUM) | $(T)
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-result -Wno-misleading-indentation -Wno-format-truncation $(PMINC) -fsanitize=address,undefined -o $@ tests/test_pm_unit.c $(PMSRC) $(SODIUM)
 
+# aether-pm: end-to-end suite + parity suite for the retired legacy aether-pkg (docs/legacy-aether-pkg-retirement.md)
 pm-test: $(B)/aether-pm
 	tests/test_pm.sh
+	tests/test_pm_legacy_parity.sh
 
-integration: all $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-init-test-emerg $(T)/aether-init-test-rescue
+# BusyBox (fetched + built from the pinned tarball) is a prerequisite: the init/daemon integration tests skip (exit 77) without it.
+integration: all $(B)/busybox $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-init-test-emerg $(T)/aether-init-test-rescue
+	tests/test_fetch.sh
 	tests/test_config_cli.sh
 	tests/test_mkinitramfs.sh
-	tests/test_pkg.sh
 	tests/test_net.sh
 	tests/integration-init.sh
 	tests/integration-ass.sh
@@ -246,6 +284,10 @@ integration: all $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-
 test: unit integration pm-test
 
 busybox:
+	tools/build-busybox.sh
+
+# File target so that `make test` builds BusyBox once, from the pinned source, when it is missing.
+$(B)/busybox: config/busybox.config tools/build-busybox.sh | $(B)
 	tools/build-busybox.sh
 
 rootfs initramfs: all
@@ -271,6 +313,16 @@ qemu-ass-test: all
 # QEMU test of Aether Core v0.2 (boot targets, ASS services, hardware discovery, aether CLI, rescue).
 qemu-core-test: all
 	bash tests/qemu-core-test.sh
+
+# Phase 1: persistent disk image (ext4 rootfs) + initramfs handoff.
+disk-rootfs: all
+	NO_IMAGE=1 ROOT=$(CURDIR)/build/rootfs-disk tools/build-rootfs.sh
+
+disk-image: disk-rootfs
+	ROOT=$(CURDIR)/build/rootfs-disk DISK=$(CURDIR)/build/aether-disk.img tools/mk-disk-image.sh
+
+qemu-disk-test: initramfs disk-image
+	tests/qemu-disk-test.sh
 
 compat-runtime:
 	tools/fetch-compat-runtime.sh

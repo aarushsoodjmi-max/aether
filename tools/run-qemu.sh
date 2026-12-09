@@ -22,6 +22,13 @@ esac
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
 
+disk_args=()
+if [[ -n "${DISK:-}" ]]; then
+    [[ -f "$DISK" ]] || { echo "disk image not found: $DISK" >&2; exit 1; }
+    disk_args=(-drive "file=$DISK,format=raw,if=virtio")
+fi
+
 exec qemu-system-x86_64 "${accel[@]}" -m "${MEM:-256}" -nographic -no-reboot \
     -kernel "$KERNEL" -initrd "$INITRD" \
+    "${disk_args[@]}" \
     -append "console=ttyS0 rdinit=$RDINIT panic=1 ${EXTRA:-}"

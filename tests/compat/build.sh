@@ -5,8 +5,11 @@
 set -euo pipefail
 P="$(cd "$(dirname "$0")/../.." && pwd)"; S="$P/tests/compat/src"; O="$P/build/compat-tests"
 rm -rf "$O"; mkdir -p "$O/bin" "$O/lib"
-W="-std=gnu11 -O1 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes -Werror"
-WX="-std=gnu++17 -O1 -Wall -Wextra -Werror"
+# -ffile-prefix-map: the absolute checkout path must not end up in the binaries (found by tools/repro-check.sh:
+# the ELF symbol table carried it, so two builds in different directories differed).
+RF="-ffile-prefix-map=$P=."
+W="-std=gnu11 -O1 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes -Werror $RF"
+WX="-std=gnu++17 -O1 -Wall -Wextra -Werror $RF"
 RP='-Wl,-rpath,$ORIGIN/../lib'
 CC="${CC:-gcc}"; CXX="${CXX:-g++}"
 $CC $W -fPIC -shared -Wl,-soname,libaethertest.so.1 -o "$O/lib/libaethertest.so.1" "$S/libaethertest.c"

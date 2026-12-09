@@ -408,6 +408,30 @@ static void test_signal_service(void)
     close(fds[0]); close(fds[1]);
 }
 
+static void test_cmdline_get(void)
+{
+    char out[64];
+    CHECK(ainit_cmdline_get("quiet root=/dev/vda rootfstype=ext4", "root", out, sizeof(out)) == 1, "cmdline root found");
+    CHECK(strcmp(out, "/dev/vda") == 0, "cmdline root value");
+    CHECK(ainit_cmdline_get("quiet root=/dev/vda rootfstype=ext4", "rootfstype", out, sizeof(out)) == 1, "cmdline rootfstype found");
+    CHECK(strcmp(out, "ext4") == 0, "cmdline rootfstype value");
+    CHECK(ainit_cmdline_get("quiet root=UUID=abcd-1234 ro", "root", out, sizeof(out)) == 1, "cmdline UUID root found");
+    CHECK(strcmp(out, "UUID=abcd-1234") == 0, "cmdline UUID root value");
+    CHECK(ainit_cmdline_get("quiet ro", "root", out, sizeof(out)) == 0, "cmdline missing root");
+    CHECK(ainit_cmdline_get("aether.target=rescue root=/dev/vda2", "aether.target", out, sizeof(out)) == 1, "cmdline aether.target found");
+    CHECK(strcmp(out, "rescue") == 0, "cmdline aether.target value");
+}
+
+static void test_resolve_root_path(void)
+{
+    char dev[128];
+    /* direct existing path resolves */
+    CHECK(ainit_resolve_root("/dev/null", dev, sizeof(dev)) == 1, "resolve /dev/null");
+    CHECK(strcmp(dev, "/dev/null") == 0, "resolve /dev/null value");
+    /* missing path fails */
+    CHECK(ainit_resolve_root("/dev/no-such-device-xyz", dev, sizeof(dev)) == 0, "missing device fails");
+}
+
 int main(void)
 {
     snprintf(tmp, sizeof(tmp), "/tmp/aether-initlib-XXXXXX");
@@ -422,6 +446,8 @@ int main(void)
     test_reaping();
     test_orphans();
     test_signal_service();
+    test_cmdline_get();
+    test_resolve_root_path();
 
     char cmd[320];
     snprintf(cmd, sizeof(cmd), "rm -rf -- '%s'", tmp);
