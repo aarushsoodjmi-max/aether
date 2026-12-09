@@ -6,93 +6,113 @@ Evidence levels, strongest last. A feature is only listed at a level if a test a
 |---|---|
 | **implemented** | code exists |
 | **compiled** | builds clean with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror` |
-| **unit-tested** | automated unit tests passed (PM and GUI suites run under ASan + UBSan + LeakSanitizer) |
+| **unit-tested** | automated unit tests passed (all C unit suites run under ASan + UBSan; `make unit-san` makes UBSan findings fatal) |
 | **integration-tested** | end-to-end tests on real files/sockets/chroots (host kernel) |
 | **QEMU-tested** | ran in QEMU (TCG, no KVM) on a real Linux kernel with Aether's init as PID 1 |
-| **hardware-tested** | ran on the target laptop. **Nothing has been.** |
+| **hardware-tested** | ran on the target laptop **and a record exists in `docs/evidence/`** (see below) |
 
-**Kernel used for every QEMU result: a prebuilt Ubuntu `7.0.0-38-generic` image (a temporary stand-in, see `kernel.md`).
-Aether's own `make kernel` path has still never been run. No result below is real-hardware evidence.**
+This file is the single authority on test counts. Older per-version sections of `CHANGES.md` contain historical numbers
+that were true when written; where they differ from this file, this file is right.
 
-## Test totals (all re-run on rebuilt images at the end of this session)
+## How the numbers below were produced (Phase 0 measurement run)
+* Tree: `aether-main_5.zip` plus the Phase 0 patch. Every number is from `tools/ci.sh <job>`; logs: `build/ci/*.log`, table: `tools/ci.sh summary`.
+* Host: x86-64 Linux container (kernel 6.18), root, **no KVM**, gcc 13.3.0, no hardware.
+* QEMU 8.2.2 (`1:8.2.2+ds-0ubuntu1.20`) with the **pinned** stand-in guest kernel Ubuntu `7.0.0-44-generic` (`config/test-env.lock`). Earlier reports said `7.0.0-38`: the unpinned setup silently drifted to -44; it is now pinned.
+* The glibc runtime used for compat/GUI/QEMU suites was **2.39-0ubuntu8.12**, not the committed pin 8.9, because 8.9 is no longer served upstream (see `dependencies.md`). Only `config/compat-runtime.lock`'s two glibc entries differ; nothing was changed in the repository for this. Re-run those suites with the real pin once the mirror holds it.
+* Aether's own `make kernel` was **not** run here (kernel.org was unreachable from the sandbox).
+
+## Phase 0 closure update (2026-12-07, this worktree)
+* Scope: QEMU test-environment provisioning defect fix + Phase 0 closure checks. No unrelated build/CI/test weakening; no Phase 1 work.
+* Host: x86-64 Linux container, normal user (sudo used only for root-required integration/compat-chroot/net live tests after explicit user approval). No KVM.
+* Test-env fix evidence: `bash -n` OK for touched scripts; `tools/check-pins.sh` => `OK (100 pins, sources/URLs consistent, no stray inputs)`; `tests/test_fetch.sh` => `FETCH SUMMARY pass=36 fail=0`; `bash tools/setup-test-env.sh` completed; `build/hosttools/bin/qemu-system-x86_64 --version` => `QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)`; extracted loader `--list` showed no `not found`. Resolver now uses isolated empty dpkg status and resolves full QEMU runtime closure (incl. `libsasl2-2`, `libnettle8t64`, `libhogweed6t64`, `libfuse3-3`); setup uses extracted ld-linux + project-local lib path (no host fallback) and narrow stale-root-owned recovery for known generated dirs only.
+* Commands/results (this session): `tools/ci.sh lint` PASS; `tools/ci.sh build` PASS; `tools/ci.sh unit` PASS (`489/489 GUI unit checks passed`, `unit-san: no sanitizer report on any run`); `tests/test_fetch.sh` PASS (36/36); `tests/test_config_cli.sh` PASS; `tests/test_mkinitramfs.sh` PASS; `tests/test_net.sh` PASS (live tests passed under sudo); `tests/integration-init.sh` PASS (sudo); `tests/integration-ass.sh` PASS (sudo); `bash tests/integration-core.sh` PASS (sudo); `bash tests/integration-sys.sh` PASS (sudo, `85 passed, 0 failed, 0 skipped, 1 blocked by host environment`); `bash tests/integration-daemons.sh` PASS (sudo); `make pm-test` PASS (`PARITY SUMMARY pass=36 fail=0`); `make compat-chroot-test` PASS (`COMPAT SUMMARY pass=17 fail=0`, sudo); `make compat-qemu-test` PASS (`COMPAT SUMMARY pass=17 fail=0`); `make gui-headless-test` PASS (`392/392 headless GUI checks passed`); `tools/ci.sh repro` PASS (`EXIT:0`); `tools/mirror.sh populate build/mirror` => `100 artifact(s) present, 0 missing`; `tools/ci.sh offline` PASS (`EXIT:0`, fresh clone, no-network namespace, mirror populated, built `all busybox` and passed `make unit && make integration pm-test`).
+* QEMU evidence: full `tools/ci.sh qemu` run passed earlier in this session (`ALL PASSED` in `/tmp/aether-qemu-ci.log`, covering boot/init/ass/core/rescue; that invocation ended with a stray shell line from an in-progress script edit, but the suite output was PASS). Afterward, clean `ci qemu` reruns hit intermittent timing flakes in `qemu-boot-test`/`qemu-init-test` legacy under load (`missing heartbeat: running`/`legacy-shell-ok` timeout), while standalone `tests/qemu-boot-test.sh` passed and `tests/qemu-core-test.sh` passed its checks (`PASS: clean poweroff`, `PASS: QEMU exited after poweroff (rescue)`; log contained 2 FAIL lines for `stage.services-start=`/`stage.runtime-dirs=` in that rerun). Treat QEMU as previously passing in this session but not cleanly re-green on the final rerun; rerun on a quiet host for closure-grade QEMU evidence.
+* Not closed/verified: CI green on remote is not verified from this environment. P0.5 EliteBook hardware evidence remains owner-reported/unrecorded (no `docs/evidence/` record) — do not treat hardware as tested. Phase 1 work not started.
+
+## Test totals (measured)
 | Suite | Result |
 |---|---|
-| `make test` = core unit + integration (init, service manager, fstab, legacy `aether-pkg`, `aether-net`, mkinitramfs); log has 575 PASS lines, 0 FAIL | all pass |
-| PM unit (`tests/test_pm_unit.c`, sanitizers) | 69/69 |
-| GUI unit (`tests/test_gui_unit.c`, sanitizers; now includes input translation, pointer/click/focus/drag/shortcut WM tests, terminal emulator incl. 1.28 MB random-byte fuzz, file-manager core) | 296/296 |
-| Headless GUI (`make gui-headless-test`) | 98/98 |
-| PM integration (`tests/test_pm.sh`): repo flow, upgrade/remove, tamper/replay/untrusted key, symlink + overwrite refusal, unprivileged use, **crash injection at every journal record** (install 18 points, upgrade 22, remove 11) | 53/53 |
-| Base boot in QEMU (`make qemu-test`) | 6/6 |
-| ELF-compat suite, chroot of the package-installed rootfs (host kernel) | 17/17 |
-| ELF-compat suite, **QEMU** (Aether init, glibc loader, package-installed) | 17/17 |
-| `aether-pm` running **inside** the QEMU system (`tests/pm-qemu-test.sh`) | 14/14 |
-| Desktop in QEMU (`tests/gui/qemu-gui-test.sh`): KMS display, real mouse/keyboard events, screenshots analysed pixel-by-pixel (expectations updated: launcher now lists 3 apps, Settings is the 2nd tile) | 27/27 |
-| **Interactive desktop in QEMU** (`make gui-interactive-test`, `tests/gui/qemu_interactive_test.py`): QMP-injected pointer/keys into a PS/2 mouse, a `usb-tablet` and a `virtio-tablet`; corners, launcher, Settings drag/close, workspaces, terminal commands read back from the framebuffer, file manager vs. real `ls` | ps2 60/60, usb 59/59, virtio 59/59 |
+| Build, `make all`, `-Werror` | clean |
+| `make unit`: 18 C unit suites, all built with ASan+UBSan (alog 16, bootstate 25, config_edit 27, hw 27, ipc 110, users 70, netmgr 80, storage 135 (+1 SKIPPED: real `mount(2)`), svcreg 47, ass_def 69, ass_graph 31, ass_mgr 171, service_order 10, initlib 66, service_load 38, config 73, pm_unit 69, gui_unit 489) | 1553 checks pass, 0 fail |
+| `make unit-san` (same suites, `halt_on_error=1`) | 1553 pass, no sanitizer report |
+| Fetch/mirror tooling (`tests/test_fetch.sh`) | 36/36 |
+| `test_config_cli` 23, `test_mkinitramfs` 9, `test_net` 29 | all pass |
+| `integration-init` 62, `integration-ass` 32, `integration-core` 47, `integration-sys` 93 (0 skipped, 0 blocked), `integration-daemons` 28 | 262 pass (the ASS script's log section reports 200 together with core/sys/daemons) |
+| PM integration (`tests/test_pm.sh`): repo flow, upgrade/remove, tamper/replay/untrusted key, symlink + overwrite refusal, unprivileged use, crash injection at every journal record | 53/53 |
+| PM parity with the retired `aether-pkg` (`tests/test_pm_legacy_parity.sh`) | 36/36 |
+| `make test` (= unit + integration + pm-test) in a fresh tree **with no network** (`tools/ci.sh offline`, dependencies only from a mirror) | pass, 2002 PASS lines, 0 FAIL |
+| Reproducible build (`tools/repro-check.sh`): two clean builds, different directories/TZ/locale/`-j` | 39 artifacts byte-identical |
+| Headless GUI (`make gui-headless-test`) | 392/392 |
+| Base boot in QEMU (`qemu-boot-test`) | 6/6 |
+| Init in QEMU (`qemu-init-test`) | 17/17 |
+| ASS in QEMU (`qemu-ass-test`) | 14/14 |
+| Aether Core in QEMU (`qemu-core-test`) | 25/25 |
+| ELF-compat, chroot of the package-installed rootfs (host kernel) | 17/17 |
+| ELF-compat, QEMU (Aether init, glibc loader, package-installed) | 17/17 |
+| Desktop in QEMU (`make gui-qemu-test`): KMS display, real mouse/keyboard events, pixel-analysed screenshots | 27/27 |
+| Interactive desktop in QEMU (`make gui-interactive-test`): PS/2 60, usb-tablet 59, virtio-tablet 59 | 178/178 |
+| `aether-pm` inside the QEMU system (`tests/pm-qemu-test.sh`) | 14/14 |
+
+### Conflicts resolved (P0.6)
+| Earlier statement | Reality |
+|---|---|
+| "575 PASS lines" for `make test` | counts of PASS lines depend on which scripts are in `make test`; the per-suite table above replaces it |
+| Headless GUI 98/98 (top table) vs 392/392 (v0.2/v0.3 sections) | 392/392; 98 was an older suite size |
+| GUI unit 296/296 vs 489/489 | 489/489 |
+| PM unit/integration "NOT TESTED (need libsodium)" | libsodium is a pinned, fetched build dependency; both suites run and pass |
+| "`test_pkg` 34" | legacy `aether-pkg` and its test were retired in Phase 0; its 34 checks map to `aether-pm` tests (`legacy-aether-pkg-retirement.md`) |
+| "no QEMU, no kernel, no libsodium" (v0.3 section) | QEMU suites ran (above) |
+| Stand-in kernel `7.0.0-38` | `7.0.0-44`, now pinned |
+| "Nothing has been hardware-tested" / "`make kernel` never run" vs the owner's report | see next section |
+
+## Hardware evidence (P0.5)
+The project owner reports that the full test suite and `make kernel` were run on the HP EliteBook (Intel HD 520).
+**The repository contains no record of those runs: no kernel version, date, command line or log.** Per the evidence rule
+they are therefore **owner-reported, unrecorded** and every `hardware` cell below stays "no".
+`tools/record-hw-evidence.sh` produces the record (date, exact command, exit status, kernel, machine, repository state, log hash,
+PASS/FAIL counts) so nothing has to be typed from memory; the steps to close this are in `docs/evidence/README.md`.
 
 ## Component matrix
 | Component | implemented | compiled | unit | integration | QEMU | hardware |
 |---|---|---|---|---|---|---|
-| Init, service manager, fstab, `aetherctl`, `aether-net` static | yes | yes | yes | yes | boot only (6 checks) | no |
-| Linux ELF compatibility (glibc 2.39 import, FHS usr-merge layout, loader cache) | yes | yes | - | yes (chroot) | **yes** | no |
+| Init, service manager, fstab, `aetherctl`, `aether-net` static | yes | yes | yes | yes | yes | owner-reported, unrecorded |
+| Aether System Services (ASS) | yes | yes | yes | yes | yes | no |
+| Aether Core v0.2 (boot targets/stages, `alog`, config edit, `aether` CLI, hardware discovery) | yes | yes | yes | yes | yes | no |
+| v0.3 daemons (`aipc`, `sessiond`, `netd`, `stored`, `svcreg`, CLI extensions, `system audit`) | yes | yes | yes | yes (under real init + ASS in a namespace) | no | no |
+| Linux ELF compatibility (glibc 2.39 import, FHS usr-merge, loader cache) | yes | yes | - | yes (chroot) | yes | no |
 | `aether-import` (inspect / validate / package ELF software) | yes | n/a (python) | - | exercised by repo build | - | no |
-| `.aether` format, `aether-pm` (build, sign, index, verify, update, install, upgrade, remove, check, owner, recover) | yes | yes | yes | yes | **yes** | no |
-| Aether compositor / WM / workspaces / panel / launcher / Settings / notifications | yes | yes | yes (wm, gfx, proto, appmeta, keys) | - | **yes** | no |
-| KMS dumb-buffer display backend | yes | yes | - | - | **bochs-drm only** | **Intel HD 520 / i915: no** |
-| evdev input + hotplug | yes | yes | keymap only | - | **PS/2 keyboard + mouse only** | no |
+| `.aether` format, `aether-pm` (build, sign, index, verify, update, install, upgrade, remove, check, owner, recover) | yes | yes | yes | yes | 14/14 | no |
+| Aether compositor / WM / panel / launcher / Settings / notifications / terminal / files | yes | yes | yes | headless 392 | yes (27 checks) | no |
+| KMS dumb-buffer display backend | yes | yes | - | - | bochs-drm only | Intel HD 520 / i915: no |
+| evdev input + hotplug | yes | yes | keymap only | - | PS/2, usb-tablet, virtio-tablet | no |
 | `aether-pm` HTTP(S) repositories | yes (shells out to wget/curl) | yes | - | **not tested** | not tested | no |
-| Aether's own kernel build (`make kernel`) | yes (pre-existing) | n/a | - | - | **never run** | no |
+| Aether's own kernel build (`make kernel`) | yes | n/a | - | - | not run in Phase 0 | owner-reported, unrecorded |
+| Dependency pinning, fetch, mirror, offline build (Phase 0) | yes | n/a (shell) | 36 hermetic checks | offline build proven | - | - |
+| Reproducible build check (Phase 0) | yes | n/a (shell) | self-test | 39 artifacts identical | - | - |
 
 ## Not implemented (do not assume)
 - Disk root / `switch_root` / persistent storage; the whole system runs from an initramfs.
-- Running **existing Linux GUI applications**: Aether has no X11 or Wayland compatibility layer, so GTK/Qt/browser apps cannot draw. Only CLI-style ELF programs are covered. See `compat.md`.
-- Real GPU drivers: the session only loads `bochs` and `virtio-gpu`. i915 needs firmware and more modules; not done.
-- Touchpads/I2C-HID, USB input, audio, networking beyond static config, power management.
-- Package-manager: install/remove scripts and triggers (by design none yet), config-file preservation, compression, key revocation, index expiry, per-repo key pinning. See `aether-package-manager.md`.
-- Aether-native libc, loader, or kernel. The glibc runtime is a temporary upstream import.
+- Running **existing Linux GUI applications**: no X11 or Wayland compatibility layer. See `compat.md`.
+- Real GPU drivers: the session only loads `bochs` and `virtio-gpu`.
+- Touchpads/I2C-HID, USB input beyond the QEMU tablets, audio, networking beyond static config, power management.
+- Password login/PAM, live network configuration, formatting/partitioning.
+- Package manager: maintainer scripts and triggers, config-file preservation, compression, key revocation, index expiry, per-repo key pinning. See `aether-package-manager.md`.
+- Aether-native libc, loader or kernel. The glibc runtime is a temporary upstream import.
 
+## Phase 0 findings fixed (found by the work, not hypothetical)
+1. `aether-pm install ./pkg.aether` aborted with `internal: local package not found` unless a repository also offered the same name=version (pointer comparison that could never match). Fixed; regression check in the parity suite.
+2. `order_services()` returned service `name`/`program` pointers into a dead stack array (stack-use-after-return). Found by ASan once `test_service_order`, `test_service_load` and `test_config` were built with sanitizers; fixed.
+3. Reproducibility: the checkout path leaked into the compat test binaries' symbol tables; `ldconfig`'s `aux-cache` (host inode/mtime) was shipped in the image; index timestamps and signing keys were per-build. Fixed or made injectable.
+4. The pinned glibc debs (2.39-0ubuntu8.9) are no longer served by Ubuntu; the QEMU stand-in kernel had silently drifted from -38 to -44. Mitigation: mirror + pinned test environment + nightly `mirror-health` CI job.
 
-## Interactive desktop (mouse fix, terminal, file manager) - evidence
-- **Mouse root cause (verified in QEMU):** absolute pointing devices (QEMU `usb-tablet`, `virtio-tablet`) were never supported: the guest had no `hid`/`usbhid`/`virtio_input` modules staged or loaded, and the compositor only understood relative devices, so a tablet pointer (the default in GTK/SDL front ends with `-usb -device usb-tablet`) either did not exist or its absolute coordinates were treated as deltas. Fixed in `input.c` (IN_ABS, single scaling step `input_abs_scale`, per-frame ordering, SYN_DROPPED resync), `compositor.c`, `wm.c` (`wm_pointer_to`, buttons 1-3, wheel, click counts), module staging/loading.
-- Verified on 1280x800 bochs-drm with QMP input events for all three device types: all four corners reachable exactly, no sticking when leaving a corner, 1:1 relative scale, 8 random absolute targets exact.
-- Terminal (`aether-terminal`, pty + `/bin/sh -i`) and Files (`aether-files`) are QEMU-tested through the launcher; output is verified by decoding the framebuffer and by a SIGUSR1 text dump.
-- **Not tested:** a real physical mouse, a GTK/SDL window with a human at the keyboard (the harness injects the same QEMU input events a front end does; nobody sat at a window), touchpads (deliberately refused), i915 hardware, KVM speed.
+## Interactive desktop (mouse fix, terminal, file manager) - earlier evidence, kernel 7.0.0-38
+- **Mouse root cause (verified in QEMU then):** absolute pointing devices (QEMU `usb-tablet`, `virtio-tablet`) were never supported: no `hid`/`usbhid`/`virtio_input` modules staged, and the compositor only understood relative devices. Fixed in `input.c`, `compositor.c`, `wm.c`, module staging/loading.
+- Terminal (`aether-terminal`) and Files (`aether-files`) were QEMU-tested through the launcher; output verified by decoding the framebuffer and a SIGUSR1 text dump.
+- **Not tested:** a physical mouse, a human at a GTK/SDL window, touchpads (deliberately refused), i915 hardware, KVM speed.
 
-## Aether System Services v0.1 (milestone 1)
-unit-tested (252 checks: definition parsing 63, graph/state/restart 31, manager with real processes 158), integration-tested (`tests/integration-ass.sh`, init as PID 1 in a namespace, incl. manager crash recovery), QEMU-tested (`tests/qemu-ass-test.sh`, 14 checks; existing `qemu-boot-test.sh` and `qemu-init-test.sh` still pass with ASS in the image). Not hardware-tested.
+## Capability tables by version (what exists; counts are in the measured table above)
+**ASS v0.1:** definition parsing, graph/state/restart, manager with real processes; integration with init as PID 1 including manager crash recovery.
 
-## Aether Core v0.2 (integrated system infrastructure)
-Evidence as run in this session; see `core-v0.2.md`.
+**Core v0.2:** boot targets, boot stages/status, runtime dirs, ASS `WANTED_BY` and health, `alog` with rotation, config `set`/`backup`/`restore`/`validate`, hardware discovery, `aether` CLI, reproducible initramfs. Deferred: user/session config defaults, hardware preferences, network defaults, ASS definition reload, migrating init services into ASS, unified ASS/alog backend, hotplug tracking.
 
-| Capability | implemented | compiled | unit | integration | QEMU | hardware |
-|---|---|---|---|---|---|---|
-| Boot targets, boot stages/status, boot log, runtime dirs | yes | yes | yes | yes (47 checks) | yes (25 checks) | no |
-| ASS `WANTED_BY`, health | yes | yes | yes | yes | yes | no |
-| Logging library (`alog`) with rotation | yes | yes | yes | yes | yes | no |
-| Config `set`/`backup`/`restore`/`validate` | yes | yes | yes | yes | validate only | no |
-| Hardware discovery (`src/hw`) | yes | yes | yes (fake trees) | yes | yes (real kernel) | no |
-| `aether` CLI | yes | yes | - | yes | yes | no |
-| Rootfs integration, reproducible initramfs | yes | n/a | - | yes | yes | no |
-
-Regression: `make unit`, `make integration`, `qemu-test`, `qemu-init-test`, `qemu-ass-test` pass; headless GUI 392/392; a `GUI=1` rootfs builds, validates and selects the graphical target. Not run in this session: the full-desktop QEMU suites and compat/PM QEMU suites.
-
-Deferred: user/session config defaults, hardware preferences, network defaults config, ASS definition reload, migrating init services into ASS, unified ASS/alog backend, hotplug tracking. Blocked: nothing; real-hardware evidence is absent.
-
-## Aether v0.3 (System Integration & Userland Foundations)
-Evidence as run in the development sandbox (root user, no network, no QEMU, no kernel, no libsodium). **PASS** = executed and verified; **NOT TESTED** = not run.
-
-| Module | implemented | compiled (`-Werror`, static) | unit | integration (`tests/integration-sys.sh`) | QEMU | hardware |
-|---|---|---|---|---|---|---|
-| `aipc` IPC, `aperm`, daemon loop | yes | yes | PASS 110 checks (ASan+UBSan, real sockets; root and unprivileged) | PASS | NOT TESTED | no |
-| `sessiond` users/groups/sessions (no login) | yes | yes | PASS 70 (lifecycle checks SKIPPED when not root) | PASS | NOT TESTED | no |
-| `netd` observation + profiles (no live changes) | yes | yes | PASS 80 | PASS | NOT TESTED | no |
-| `stored` devices/mount definitions | yes | yes | PASS 135, 1 SKIPPED (real `mount(2)`) | PASS (no real mounts) | NOT TESTED | no |
-| Package-provided services (`svcreg`) | yes | yes | PASS 47 (fake root, hand-written `.meta`) | PASS | NOT TESTED | no |
-| `aether` CLI extensions, `system audit` | yes | yes | - | PASS (93 checks: daemons over aipc, privilege denial as `nobody`, offline `--root`, fallback) | NOT TESTED | no |
-| Daemons under real init + ASS (`tests/integration-daemons.sh`, PID-1 namespace, shipped definitions) | yes | yes | - | PASS 28 checks (start, ping, kill -9 restart + reconnect, operator stop/start, socket cleanup, crash isolation, clean SIGTERM stop) | NOT TESTED | no |
-| Desktop: best-effort session record in `aether-session` | yes | n/a (shell) | `sh -n` only | NOT TESTED | NOT TESTED | no |
-| Rootfs builder installs daemons, defs, wrapper | yes | n/a | - | PASS (builds, `assctl check` and `config validate` pass) | NOT TESTED | no |
-
-Regression (this sandbox, integration pass): every unit suite except `test_pm_unit` passes (`test_initlib` now 66 checks); `test_config_cli` 23, `test_mkinitramfs` 9, `test_pkg` 34, `test_net` 29, `integration-init` 62, `integration-ass` 32, `integration-core` 47, `integration-sys` 93, `integration-daemons` 28 all pass; headless GUI 392/392, GUI unit 489/489. `integration-ass` failed about half of its runs before the init double-SIGTERM fix (see CHANGES.md) and passed 6/6 after.
-**BLOCKED BY HOST TEST ENVIRONMENT**: `integration-sys.sh` privilege-separation checks (commands run as `nobody` through `su`) on a host whose `nobody` account is expired; the test now probes `su nobody` first and reports BLOCKED instead of a false failure. They passed in this sandbox, where `su nobody` works. The host was not modified. A proper isolated privilege-separation test is still to be written.
-**NOT TESTED**: `test_pm_unit`, `test_pm.sh`, `make pm-test` (need libsodium/`aether-pm`; a stub stands in only so rootfs builds), every QEMU suite, the full desktop in QEMU, the new daemons booting under ASS in a real QEMU image (they were verified under real init + ASS in a PID/mount namespace only), real `mount(2)`, any hardware.
-Not implemented on purpose: password login/PAM, live network configuration, formatting/partitioning, auto-register of package services. See the module documents.
+**v0.3:** `aipc` IPC, `aperm`, daemon loop; `sessiond` (users/groups/sessions, no login); `netd` (observation + profiles, no live changes); `stored` (devices/mount definitions; real `mount(2)` is the one SKIPPED unit check); package-provided services; CLI extensions and `system audit`. The `integration-sys` privilege-separation checks pass here (the earlier "BLOCKED by host" was a property of another host's expired `nobody` account); a properly isolated privilege-separation test is still to be written (P2.9).

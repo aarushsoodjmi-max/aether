@@ -1,0 +1,8 @@
+# Upstream locations of the pinned source archives (Phase 0, P0.2).
+# Format: FILENAME URL [URL...]    The sha256 of each FILENAME is in checksums/sources.sha256 (single source of
+# truth for hashes; tools/check-pins.sh verifies that both files list the same names).
+# URLs are tried in order, only after the download cache and any AETHER_MIRROR have been tried.
+# NOTE: these URLs follow each project's published layout; they were not reachable from the development
+# sandbox, so the mirror (docs/dependencies.md) is the supported source for offline and CI builds.
+busybox-1.37.0.tar.bz2 https://busybox.net/downloads/busybox-1.37.0.tar.bz2 https://sources.buildroot.net/busybox/busybox-1.37.0.tar.bz2
+linux-7.2.10.tar.xz https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.10.tar.xz https://www.kernel.org/pub/linux/kernel/v7.x/linux-7.2.10.tar.xz

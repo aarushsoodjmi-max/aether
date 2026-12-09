@@ -239,7 +239,10 @@ static void print_plan(const Plan *p)
 static PkgFile *open_step_package(Cfg *c, World *w, const Step *s)
 {
     char err[PM_ERRLEN] = {0};
-    if (s->avail->localpath) { for (size_t i = 0; i < w->nlocals; i++) if (&w->locals[i].meta == s->meta) return &w->locals[i]; die("internal: local package not found"); }
+    /* A local file is identified by its path: Step.meta points into the Avail copy, never into w->locals[], so comparing
+     * meta pointers (the earlier code) could not succeed and every install of a local file that no repository also
+     * offered at the same name=version aborted with "internal: local package not found". */
+    if (s->avail->localpath) { for (size_t i = 0; i < w->nlocals; i++) if (w->locals[i].path && !strcmp(w->locals[i].path, s->avail->localpath)) return &w->locals[i]; die("internal: local package not found"); }
     char *cd = cache_dir(c, s->avail->repo); mkdir(cd, 0755); char *pd = xsprintf("%s/pkgs", cd); mkdir(pd, 0755);
     char *dst = xsprintf("%s/%s", pd, s->avail->filename);
     const RepoCfg *rc = NULL; for (size_t i = 0; i < c->nrepos; i++) if (!strcmp(c->repos[i].name, s->avail->repo)) rc = &c->repos[i];

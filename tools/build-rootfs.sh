@@ -29,7 +29,7 @@ esac
 [[ ${#ROOT} -ge 8 ]] || { echo "refusing short ROOT=$ROOT" >&2; exit 1; }
 
 for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aether" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
-         "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-pkg" "$BIN/aether-net" "$BIN/aether-pm" \
+         "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-net" "$BIN/aether-pm" \
          "$BIN/aether-sessiond" "$BIN/aether-netd" "$BIN/aether-stored"; do
     [[ -x "$f" ]] || { echo "missing $f (run 'make' / 'make busybox')" >&2; exit 1; }
 done
@@ -106,7 +106,6 @@ mkdir -p "$ROOT/etc/aether/mounts.d" "$ROOT/var/lib/aether/ass/registry" "$ROOT/
          "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"
 chmod 0755 "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"
 install -m 0755 "$BIN/aether-config"  "$ROOT/bin/aether-config"
-install -m 0755 "$BIN/aether-pkg"     "$ROOT/bin/aether-pkg"
 install -m 0755 "$BIN/aether-net"     "$ROOT/bin/aether-net"
 install -m 0755 "$BIN/aether-pm"      "$ROOT/bin/aether-pm"
 ln -s aether-net "$ROOT/bin/aether-net-up"
@@ -117,6 +116,8 @@ ln -s aetherctl "$ROOT/bin/reboot"
     || { echo "configuration invalid:" >&2; "$BIN/aether" --root "$ROOT" config validate >&2 || true; exit 1; }
 install -m 0755 "$PROJECT/config/udhcpc.script" "$ROOT/etc/aether/udhcpc.script"
 install -m 0755 "$INIT_BIN" "$ROOT/init"
+# Persistent-root boot (Phase 1): switch_root defaults to /sbin/init.
+ln -sf ../../init "$ROOT/usr/sbin/init"
 # Preserved fallback: the original shell-script prototype init (Core v0.2). Not the default;
 # select it for a QEMU boot with rdinit=/init.legacy (tools/run-qemu.sh: INIT=legacy).
 install -m 0755 "$PROJECT/src/core/init" "$ROOT/init.legacy"
@@ -138,11 +139,14 @@ if [[ "${COMPAT:-0}" == 1 ]]; then
     "$BIN/aether-pm" --root "$ROOT" install aether-compat-tests
     # loader cache: there is no post-install trigger mechanism yet, so the image build regenerates it
     "$ROOT/usr/sbin/ldconfig.real" -r "$ROOT" -C /etc/ld.so.cache
+    # ldconfig's aux-cache records the build host's inode numbers and mtimes: it differs between otherwise identical
+    # builds (found by tools/repro-check.sh) and is only a speed-up that ldconfig re-validates and regenerates.
+    rm -rf "$ROOT/var/cache/ldconfig"
     # ship a small on-image repository so the running system can exercise update/install/upgrade/remove
     mkdir -p "$ROOT/var/lib/aether/repo"
     cp "$REPO"/INDEX "$REPO"/INDEX.sig "$REPO"/aether-hello*.aether "$ROOT/var/lib/aether/repo/"
     # INDEX lists every package; drop entries whose files are not shipped by re-indexing just the shipped ones
-    "$BIN/aether-pm" index "$ROOT/var/lib/aether/repo" --name aether --key "$KEYS/dev.sec" --timestamp "$(date +%s)" >/dev/null
+    "$BIN/aether-pm" index "$ROOT/var/lib/aether/repo" --name aether --key "$KEYS/dev.sec" --timestamp "${AETHER_INDEX_TIMESTAMP:-$(date +%s)}" >/dev/null
     printf 'repo aether file:///var/lib/aether/repo\n' > "$ROOT/etc/aether/pm.conf"
     rm -rf "$ROOT/var/cache/aether/pm"; mkdir -p "$ROOT/var/cache/aether/pm"
     rm -f "$ROOT/var/lib/aether/pm/state/"*.ts

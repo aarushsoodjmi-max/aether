@@ -2,6 +2,8 @@
 # Build a signed .aether repository (build/compat/repo) from the pinned glibc runtime and the ELF-compat
 # test programs, using aether-import to derive shared-library requirements. Dev signing key lives in
 # build/keys/ (NOT shipped in images; only the public half is installed as a trusted key).
+# Reproducible builds (tools/repro-check.sh): pre-seed build/keys/dev.{sec,pub} and set AETHER_INDEX_TIMESTAMP;
+# Ed25519 signatures are deterministic, so identical inputs then give byte-identical packages and index.
 set -euo pipefail
 P="$(cd "$(dirname "$0")/.." && pwd)"; PM="$P/build/bin/aether-pm"; IMP="$P/tools/aether-import"
 RT="$P/build/compat/debs"; W="$P/build/compat/pkgwork"; REPO="$P/build/compat/repo"; KEYS="$P/build/keys"
@@ -42,5 +44,5 @@ echo greeting-data > "$W/hellolib/usr/lib/aether-hello/data"
 "$IMP" package --name aether-hello --version 1.0-1 --libc none --summary "demo app" --tree "$W/hello10" --out-dir "$REPO" --pm "$PM" --key "$KEYS/dev.sec" >/dev/null
 "$IMP" package --name aether-hello --version 1.1-1 --libc none --summary "demo app" --tree "$W/hello11" --out-dir "$REPO" --pm "$PM" --key "$KEYS/dev.sec" --depends "aether-hello-data >= 1.0" >/dev/null
 "$IMP" package --name aether-hello-data --version 1.0-1 --libc none --summary "demo data" --tree "$W/hellolib" --out-dir "$REPO" --pm "$PM" --key "$KEYS/dev.sec" >/dev/null
-"$PM" index "$REPO" --name aether --key "$KEYS/dev.sec" --timestamp "$(date +%s)"
+"$PM" index "$REPO" --name aether --key "$KEYS/dev.sec" --timestamp "${AETHER_INDEX_TIMESTAMP:-$(date +%s)}"
 ls -la "$REPO" | tail -n +2

@@ -1,0 +1,116 @@
+# Aether OS CI (Phase 0, P0.7). Every job is one `tools/ci.sh <job>` call: reproduce any failure locally with the
+# same command. Third-party inputs are pinned by checksum (docs/dependencies.md); set the repository variable
+# AETHER_MIRROR (a directory path on a self-hosted runner, or an https base URL) so builds never depend on the
+# upstream hosts. The Ubuntu `apt-get install` below provisions the CI HOST's generic build tools only; nothing
+# that ends up in an Aether artifact is obtained that way.
+name: ci
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 3 * * *'      # nightly: mirror-health notices upstream dropping a pinned file before a build does
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AETHER_MIRROR: ${{ vars.AETHER_MIRROR }}
+  AETHER_DL_DIR: ${{ github.workspace }}/dl
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck python3 curl
+      - run: tools/ci.sh lint
+
+  build-unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl
+      - uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('config/*.lock', 'checksums/sources.sha256') }}
+      - run: tools/mirror.sh fetch build-dep
+      - run: tools/ci.sh build
+      - run: tools/ci.sh unit            # make unit, then make unit-san (ASan + UBSan, UB fatal)
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-build-unit, path: build/ci/ }
+
+  integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('config/*.lock', 'checksums/sources.sha256') }}
+      - run: tools/mirror.sh fetch build-dep source
+      - run: sudo -E env "PATH=$PATH" tools/ci.sh integration     # namespaces/mounts need root on the runner
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-integration, path: build/ci/ }
+
+  qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('config/*.lock', 'checksums/sources.sha256') }}
+      - run: tools/mirror.sh fetch build-dep source test-env
+      - run: tools/ci.sh qemu
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-qemu, path: build/ci/ }
+
+  repro:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('config/*.lock', 'checksums/sources.sha256') }}
+      - run: tools/mirror.sh fetch build-dep source compat-runtime
+      - run: tools/ci.sh repro
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: logs-repro, path: build/ci/ }
+
+  offline:
+    # Exit criterion of Phase 0: a fresh copy, populated mirror, NO network -> build and suites pass.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('config/*.lock', 'checksums/sources.sha256') }}
+      - run: tools/mirror.sh fetch build-dep source
+      - run: sudo -E env "PATH=$PATH" tools/ci.sh offline
+
+  mirror-health:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends curl dpkg
+      - run: tools/ci.sh mirror-health

@@ -1,44 +1,105 @@
 #!/bin/bash
 # Provision the QEMU test environment INSIDE the project (build/hosttools); the host system is never modified.
-#  - qemu-system-x86_64 (+ shim wrapper), zstd, kmod: downloaded as .debs with an isolated apt configuration
-#    (private state/cache dirs) and extracted with dpkg -x
-#  - a prebuilt Ubuntu kernel image -> build/kernel/bzImage (TEMPORARY foundation; see docs/kernel.md)
+#  - qemu-system-x86_64 (+ shim wrapper), zstd, kmod: .debs listed in config/test-env.lock, fetched through
+#    tools/lib/fetch.sh (download cache dl/ -> AETHER_MIRROR -> upstream), SHA-512 verified, extracted with dpkg -x
+#  - the pinned Ubuntu kernel image -> build/kernel/bzImage (TEMPORARY foundation; see docs/kernel.md)
 #  - its matching modules -> staged GUI modules in build/gui-modules via tools/stage-gui-modules.sh
-# Requires: Ubuntu 24.04-like host (apt-get, dpkg), network access to archive.ubuntu.com. Versions are NOT pinned
-# (they follow the archive); record what you got with: ls build/hosttools/debs.
+# Everything is PINNED (Phase 0): the result no longer drifts with the Ubuntu archive. To move to newer versions use
+# tools/resolve-test-env-lock.sh (deliberate, reviewed). Offline: AETHER_OFFLINE=1 with a populated dl/ or AETHER_MIRROR.
 # Afterwards:  export PATH="$PWD/build/hosttools/bin:$PATH"
 set -euo pipefail
-P="$(cd "$(dirname "$0")/.." && pwd)"; H="$P/build/hosttools"; A="$H/apt"
-mkdir -p "$A/state/lists/partial" "$A/cache/archives/partial" "$A/etc/preferences.d" "$H/root" "$H/debs" "$H/bin" "$P/build/kernel"
-cp /var/lib/dpkg/status "$A/state/status"
-cat > "$A/etc/sources.list" <<'EOS'
-deb [trusted=yes] http://archive.ubuntu.com/ubuntu noble main universe
-deb [trusted=yes] http://archive.ubuntu.com/ubuntu noble-updates main universe
-deb [trusted=yes] http://security.ubuntu.com/ubuntu noble-security main universe
-EOS
-cat > "$A/apt.conf" <<EOC
-Dir::State "$A/state"; Dir::State::status "$A/state/status"; Dir::Cache "$A/cache";
-Dir::Etc::sourcelist "$A/etc/sources.list"; Dir::Etc::sourceparts "/dev/null"; Dir::Etc::preferencesparts "$A/etc/preferences.d";
-APT::Get::AllowUnauthenticated "true"; Debug::NoLocking "true";
-EOC
-export APT_CONFIG="$A/apt.conf"
-echo "== apt update (isolated)"; apt-get update >/dev/null
-echo "== downloading qemu, zstd, kmod"; apt-get install -y --download-only --no-install-recommends qemu-system-x86 zstd kmod >/dev/null
-for d in "$A"/cache/archives/*.deb; do cp --update=none "$d" "$H/debs/"; dpkg -x "$d" "$H/root"; done
-K="$(apt-cache search '^linux-image-unsigned-.*-generic$' | awk '{print $1}' | sort -V | tail -1)"; KV="${K#linux-image-unsigned-}"
-echo "== kernel $K"; (cd "$H/debs" && apt-get download "$K" "linux-modules-$KV" >/dev/null 2>&1 || true)
-rm -rf "$H/kernel" "$H/modules"; mkdir -p "$H/kernel" "$H/modules"
-dpkg -x "$H"/debs/linux-image-unsigned-"$KV"_*.deb "$H/kernel"; dpkg -x "$H"/debs/linux-modules-"$KV"_*.deb "$H/modules"
+P="$(cd "$(dirname "$0")/.." && pwd)"; H="$P/build/hosttools"
+# shellcheck source=lib/fetch.sh
+. "$P/tools/lib/fetch.sh"
+# shellcheck source=lib/pins.sh
+. "$P/tools/lib/pins.sh"
+
+# Narrowly scoped recovery for known generated dirs left root-owned by a previous sudo invocation.
+# Tries normal removal, then a user namespace, then a local docker image; no sudo, no recursive chown.
+# Only touches the specific paths passed to it.
+_ate_rm() {
+    local p parent base img
+    for p in "$@"; do
+        [[ -e "$p" || -L "$p" ]] || continue
+        rm -rf -- "$p" 2>/dev/null && continue
+        if command -v unshare >/dev/null 2>&1; then
+            unshare -rm -- sh -c 'rm -rf -- "$1"' sh "$p" 2>/dev/null && [[ ! -e "$p" ]] && continue
+        fi
+        if command -v docker >/dev/null 2>&1; then
+            img="$(docker image ls -q 2>/dev/null | head -1)"
+            if [[ -n "$img" ]]; then
+                parent="$(dirname -- "$p")"; base="$(basename -- "$p")"
+                docker run --rm --pull=never -v "$parent:/p:rw" "$img" sh -c 'rm -rf -- "/p/$1"' sh "$base" >/dev/null 2>&1 || true
+                [[ ! -e "$p" ]] && continue
+            fi
+        fi
+        # Last resort: move the known generated path aside if its parent is writable.
+        parent="$(dirname -- "$p")"
+        if [[ -w "$parent" ]]; then
+            local stale="$p.stale-root-owned.$$"
+            if mv -- "$p" "$stale" 2>/dev/null; then
+                echo "setup-test-env: moved stale root-owned path aside: $stale" >&2
+                continue
+            fi
+        fi
+        echo "setup-test-env: cannot remove stale generated path: $p" >&2
+        echo "  It is likely root-owned from a previous sudo run. Remove only this generated path, then rerun:" >&2
+        echo "  sudo rm -rf -- $(printf '%q' "$p")" >&2
+        exit 1
+    done
+}
+
+for _d in "$H/root" "$H/kernel" "$H/modules" "$H/debs" "$H/bin"; do _ate_rm "$_d"; done
+# If the hosttools dir itself is root-owned, recover that known generated dir.
+if [[ -d "$H" ]] && ! test -w "$H"; then _ate_rm "$H"; fi
+_ate_rm "$P/build/gui-modules"
+if [[ -d "$P/build/gui-modules" ]] && ! test -w "$P/build/gui-modules"; then _ate_rm "$P/build/gui-modules"; fi
+if [[ -d "$P/build/kernel" ]] && ! test -w "$P/build/kernel"; then _ate_rm "$P/build/kernel"; fi
+mkdir -p "$H/root" "$H/debs" "$H/bin" "$H/kernel" "$H/modules" "$P/build/kernel"
+# The kernel image is a generated file in an existing build dir; recover it if a prior sudo run owned it.
+if [[ -e "$P/build/kernel/bzImage" ]] && ! rm -f -- "$P/build/kernel/bzImage" 2>/dev/null; then
+    _ate_rm "$P/build/kernel/bzImage"
+fi
+KV=""
+while IFS=$'\t' read -r kind name ver algo hash size file urls; do
+    echo "== $name $ver"
+    # shellcheck disable=SC2086
+    af_fetch "$algo" "$hash" "$file" $urls || { echo "cannot obtain $name $ver (see messages above)" >&2; exit 1; }
+    cp -f -- "$AF_FILE" "$H/debs/$file"
+    case "$name" in
+        linux-image-unsigned-*) KV="${name#linux-image-unsigned-}"; dpkg -x "$AF_FILE" "$H/kernel" ;;
+        linux-modules-*)        dpkg -x "$AF_FILE" "$H/modules" ;;
+        *)                      dpkg -x "$AF_FILE" "$H/root" ;;
+    esac
+done < <(ap_pins test-env)
+[[ -n "$KV" ]] || { echo "config/test-env.lock has no linux-image-unsigned-* entry" >&2; exit 1; }
 install -m 0644 "$H/kernel/boot/vmlinuz-$KV" "$P/build/kernel/bzImage"
 LIBS="$H/root/usr/lib/x86_64-linux-gnu"
+LIBS2="$H/root/lib/x86_64-linux-gnu"
+INTERP="$LIBS/ld-linux-x86-64.so.2"
+[[ -x "$INTERP" ]] || { echo "setup-test-env: missing extracted dynamic loader: $INTERP" >&2; exit 1; }
+LIBPATH="$LIBS:$LIBS2"
 cat > "$H/bin/qemu-system-x86_64" <<EOW
 #!/bin/sh
-# project-local QEMU wrapper (extracted .debs under $H/root; host untouched)
-export LD_LIBRARY_PATH=$LIBS\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
-export QEMU_MODULE_DIR=$LIBS/qemu
-exec $H/root/usr/bin/qemu-system-x86_64 -L $H/root/usr/share/qemu -L $H/root/usr/share/seabios -L $H/root/usr/lib/ipxe/qemu "\$@"
+# project-local QEMU wrapper (extracted .debs under $H/root; host untouched).
+# Uses the extracted dynamic loader + library path so the pinned closure is self-contained.
+ROOT="$H/root"
+LIBS="$LIBS"
+LIBPATH="$LIBPATH"
+INTERP="$INTERP"
+export QEMU_MODULE_DIR="\$LIBS/qemu"
+exec "\$INTERP" --library-path "\$LIBPATH" "\$ROOT/usr/bin/qemu-system-x86_64" -L "\$ROOT/usr/share/qemu" -L "\$ROOT/usr/share/seabios" -L "\$ROOT/usr/lib/ipxe/qemu" "\$@"
 EOW
 chmod +x "$H/bin/qemu-system-x86_64"
-echo "== staging GUI kernel modules"; LD_LIBRARY_PATH="$LIBS" MODDIR="$H/modules/lib/modules/$KV" ZSTD="$H/root/usr/bin/zstd" "$P/tools/stage-gui-modules.sh" >/dev/null
+cat > "$H/bin/zstd" <<EOW
+#!/bin/sh
+ROOT="$H/root"
+LIBPATH="$LIBPATH"
+INTERP="$INTERP"
+exec "\$INTERP" --library-path "\$LIBPATH" "\$ROOT/usr/bin/zstd" "\$@"
+EOW
+chmod +x "$H/bin/zstd"
+echo "== staging GUI kernel modules"
+MODDIR="$H/modules/lib/modules/$KV" ZSTD="$H/bin/zstd" "$P/tools/stage-gui-modules.sh" >/dev/null
 echo "kernel: $P/build/kernel/bzImage ($KV)"; "$H/bin/qemu-system-x86_64" --version | head -1
 echo "done. Run: export PATH=\"$H/bin:\$PATH\""

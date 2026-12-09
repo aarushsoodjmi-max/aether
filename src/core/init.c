@@ -40,6 +40,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
 #include <sys/reboot.h>
@@ -644,6 +645,37 @@ int main(void)
     boot_critical = init_boot_filesystems();
     init_console(1);                 /* /dev is up now: finish stdio setup */
     t_mounts_done = boot_ms();
+
+    /* Initramfs -> real root handoff (Phase 1). If root= is present and the
+     * current root is an initramfs (rootfs/tmpfs/ramfs), mount the target and
+     * switch_root into it. On success this does not return. On failure we
+     * continue booting from the initramfs (degraded but usable for recovery). */
+#ifndef AETHER_TEST
+    {
+        char cmdline_early[1024] = "";
+        FILE *cf = fopen(AETHER_CMDLINE, "r");
+        if (cf) { if (!fgets(cmdline_early, sizeof(cmdline_early), cf)) cmdline_early[0] = '\0'; fclose(cf); }
+        char root_spec[256] = "";
+        if (ainit_cmdline_get(cmdline_early, "root", root_spec, sizeof(root_spec)) && root_spec[0]) {
+            struct statfs rfs;
+            long rtype = 0;
+            if (statfs("/", &rfs) == 0) rtype = (long)rfs.f_type;
+            /* rootfs=0x858458f6, tmpfs=0x01021994, ramfs=0x858458f6 (same magic) */
+            int is_initramfs = (rtype == 0x858458f6L || rtype == 0x01021994L);
+            if (is_initramfs) {
+                char rootfstype[64] = "", rootflags[256] = "", init_path[256] = "";
+                ainit_cmdline_get(cmdline_early, "rootfstype", rootfstype, sizeof(rootfstype));
+                ainit_cmdline_get(cmdline_early, "rootflags", rootflags, sizeof(rootflags));
+                ainit_cmdline_get(cmdline_early, "init", init_path, sizeof(init_path));
+                printf("Aether: init: root=%s requested; handing off to persistent root\n", root_spec);
+                fflush(stdout);
+                if (ainit_handoff_root(root_spec, rootfstype, rootflags, init_path, cmdline_early) != 0) {
+                    fprintf(stderr, "Aether: init: root handoff failed; continuing in initramfs\n");
+                }
+            }
+        }
+    }
+#endif
 
     /* Core configuration. Never fatal: missing or invalid files leave the
      * built-in defaults, which equal the previous hard-coded behaviour. */

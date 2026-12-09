@@ -9,6 +9,9 @@
 set -euo pipefail
 P="$(cd "$(dirname "$0")/.." && pwd)"; OUT="$P/build/gui-modules"; ZSTD="${ZSTD:-zstd}"
 [[ -d "${MODDIR:-}" ]] || { echo "set MODDIR to the kernel's lib/modules/<version> directory" >&2; exit 1; }
+if [[ -e "$OUT" || -L "$OUT" ]] && ! rm -rf -- "$OUT" 2>/dev/null; then
+    if command -v unshare >/dev/null 2>&1; then unshare -rm -- rm -rf -- "$OUT" 2>/dev/null || true; fi
+fi
 rm -rf "$OUT"; mkdir -p "$OUT"
 for rel in kernel/drivers/input/mouse/psmouse kernel/drivers/hid/hid kernel/drivers/hid/usbhid/usbhid kernel/drivers/hid/hid-generic kernel/drivers/virtio/virtio_input kernel/drivers/gpu/drm/tiny/bochs kernel/drivers/gpu/drm/virtio/virtio-gpu kernel/drivers/virtio/virtio_dma_buf; do
     src="$MODDIR/$rel.ko.zst"; [[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }

@@ -4,7 +4,7 @@ Host needs: gcc, make, python3, binutils (`readelf`), `dpkg-deb`, curl, root (in
 (only for `tools/gen-font.py` and PNG screenshots). Nothing is installed system-wide; everything lands under `build/`.
 
 ```
-tools/setup-test-env.sh                 # QEMU + prebuilt kernel + modules + zstd/kmod into build/hosttools (isolated; ~1 min)
+tools/setup-test-env.sh                 # QEMU + stand-in kernel + modules + zstd/kmod into build/hosttools, from config/test-env.lock (pinned; isolated; ~1 min)
 export PATH="$PWD/build/hosttools/bin:$PATH"
 
 make                                    # all binaries (fetches pinned libsodium into build/deps on first use); strict -Werror
@@ -23,8 +23,10 @@ make gui-qemu-test                      # drives the desktop with mouse/keyboard
 make run  /  tools/run-qemu.sh          # interactive (set INITRD=build/aether-gui-initramfs.cpio.gz for the desktop)
 ```
 Skipped tests exit 77 (no QEMU/kernel). The QEMU suites use TCG, so allow ~20-60 s each.
-Reproducibility notes: libsodium and the glibc runtime are pinned by SHA-512 (`config/*.lock`); the QEMU/kernel set from `setup-test-env.sh`
-follows the Ubuntu archive and is **not** pinned. The signing key for the dev repository is generated in `build/keys/` and is never put in an image.
+Reproducibility notes: libsodium and the glibc runtime are pinned by SHA-512 (`config/*.lock`); the QEMU/kernel set from `setup-test-env.sh` is pinned in `config/test-env.lock`;
+BusyBox and the kernel source are pinned by `config/sources.sha256` and fetched at build time.
+All downloads go through `tools/lib/fetch.sh` (cache `dl/`, then `AETHER_MIRROR`, then upstream); `make deps` fetches everything, `make mirror` fills a mirror,
+`AETHER_OFFLINE=1` forbids network. See `dependencies.md`. `tools/ci.sh <job>` runs the CI jobs locally; `make repro-check` checks reproducibility. The signing key for the dev repository is generated in `build/keys/` and is never put in an image.
 
 ## Aether System Services
 
