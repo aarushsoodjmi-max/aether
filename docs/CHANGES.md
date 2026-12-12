@@ -3,6 +3,25 @@
 > Counts quoted in the older sections below are snapshots from when each section was written. `docs/STATUS.md` is the single
 > authority on current test totals and evidence levels.
 
+## Phase 1, Part 2 - own-kernel default, real storage management, partition/format wrappers (P1.1, P1.3, P1.4)
+Counts and evidence levels: `STATUS.md` ("Phase 1, Part 2"). Detail: `storage.md`, `kernel.md`.
+
+| Task | Change |
+|---|---|
+| P1.1 | `tools/kernel-path.sh` is the single place that picks the guest kernel: Aether's own (`build/kernel/bzImage`) by default, the Ubuntu stand-in only via `KERNEL_FLAVOR=standin`, any file via `KERNEL=`; no silent fallback. All QEMU tests (`tests/*qemu*`, `tests/pm-qemu-test.sh`, `tests/compat/qemu-test.sh`, `tests/gui/*.py`) and `tools/run-qemu*.sh` use it. `tools/setup-test-env.sh` installs the stand-in under `build/kernel/standin/` (it used to write the path `make kernel` writes). `config/kernel.fragment` now builds virtio-blk, ext4, FAT, GPT/MSDOS partition parsing, SATA/NVMe, bochs/virtio-gpu, input/HID/USB-HID/virtio-input built in; `tools/build-kernel.sh` fails if the final `.config` does not honour every fragment line (`tools/check-kernel-config.sh`). The own kernel built and passed base boot (6/6), storage (42/42) and disk (13/13) QEMU suites. The module `insmod` workaround is **kept** until own-kernel GUI tests pass. |
+| P1.3 | `aether-stored`: `/etc/aether/fstab` (standard six fields; block-backed entries are stored's, `init` now leaves them alone and accepts DUMP/PASS) and definitions (`PASS=`) share one pipeline: fsck by PASS before mounting ext2/3/4 (`e2fsck -p`, timeout, documented exit-code policy), read-only (and `noload`) fallback when fsck fails or a rw mount fails for a recoverable reason, boot pass (all fscks by PASS, then mounts) that never fails the boot, persistent degraded state in `/run/aether/storage-state`, SIGTERM handler that unmounts in reverse mount order (ordered after dependents by ASS) and remounts busy filesystems read-only, `init` closes its log and remounts the root read-only at poweroff. CLI/IPC: `aether storage fstab degraded mount-all umount-all fsck`, `mount`/`umount` accept `/TARGET`, `status` reports `overall: degraded`. |
+| P1.4 | `aether storage partition` (new GPT: ESP, swap, Linux filesystem) and `aether storage mkfs ext4|esp|swap` wrapping `sfdisk`, `mke2fs`, `mkfs.fat`, `mkswap`: dry run by default; execute needs `execute` + `confirm=<device>`; refuses the root device, mounted devices/partitions/image-backing loop devices, active swap, read-only and tiny devices, anything not spelled out as `/dev/NAME` or an image file; existing data needs `wipe-existing`; the result is verified independently (own GPT reader with CRC checks, superblock re-identification). Upstream tools pinned (3 new source pins, 103 total), built static by `tools/build-storage-tools.sh`, installed by `build-rootfs.sh`. |
+
+Other changes: `AipcDaemon.stopping` hook; `tools/run-qemu.sh` `DISK2`/`DISK3`; `tools/build-rootfs.sh` `FSTAB` and `STORAGE_TOOLS`; `tools/mk-disk-image.sh` makes every image inode root-owned (mke2fs otherwise preserves the builder's uid); Makefile targets `storage-tools`, `qemu-storage-test`, `kernel-check`; `tools/ci.sh` jobs `qemu` (now also disk + storage, states when it uses the stand-in) and `kernel`; `tools/check-pins.sh` allows `current_stage.md` at the root.
+
+Tests added: `test_storage_p1.c` (256), `test_kernel_config.sh` (36), `test_kernel_select.sh` (43), `integration-storage.sh` (78 + 2 skips), `qemu-storage-test.sh` (42), 5 checks in `qemu-disk-test.sh`. No existing test was removed or weakened; `test_storage.c` (135) is unchanged and passes.
+
+Defects found by the new tests, all fixed: mistyped Linux-filesystem GUID, injected `run` op dropped by `storage_new`, host tool leakage into test trees, shutdown loop re-handling targets, **disk root never cleanly unmounted at poweroff** (init's own log kept it busy).
+
+Found after delivery and fixed: `make storage-tools` first failed under GCC's C23 default (`e2fsprogs` defines `bool` as a typedef), then failed because util-linux's `--without-ncurses` did not disable its wide-ncurses probe. The build pins `-std=gnu17`, disables both ncurses variants, and reconfigures stale util-linux object trees. Verified on GCC 16.2.1: all five tools built static; stand-in and own-kernel QEMU storage suites passed 42/42.
+
+Known limits: GUI/compat/pm/repro/offline suites not run here; `integration-ass.sh` has one failure in the original sandbox that the pristine ZIP shows too; hardware evidence none. The owner-host `integration-storage.sh` rerun passes 80/80 after replacing its `/dev/sda` fixture.
+
 ## Phase 0 - Baseline hardening (P0.1-P0.9)
 | Task | Change |
 |---|---|

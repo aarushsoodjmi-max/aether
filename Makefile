@@ -30,10 +30,10 @@ export SOURCE_DATE_EPOCH ?= 0
 BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
         $(B)/mkinitramfs $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(GUIBINS)
 
-.PHONY: all test unit unit-san ass-unit integration busybox rootfs initramfs kernel qemu \
+.PHONY: all test unit unit-san ass-unit integration busybox storage-tools rootfs initramfs kernel qemu \
         deps deps-status mirror mirror-verify check-pins check-wiring repro-check lint \
         qemu-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
-        compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test clean distclean
+        compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test qemu-storage-test kernel-check clean distclean
 all: $(BINS)
 
 $(B) $(T):
@@ -89,9 +89,9 @@ IPCSRC  := src/ipc/aipc.c src/ipc/aperm.c src/ipc/aipc_daemon.c
 IPCHDR  := src/ipc/aipc.h src/ipc/aperm.h src/ipc/aipc_daemon.h
 USERSRC := src/users/users.c
 NETSRC  := src/netmgr/netmgr.c
-STORSRC := src/storage/storage.c
+STORSRC := src/storage/storage.c src/storage/runner.c src/storage/fstab.c src/storage/gpt.c src/storage/fsck.c src/storage/partition.c
 REGSRC  := src/svcreg/svcreg.c src/pkg/sha256.c
-SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/storage/storage.h src/svcreg/svcreg.h src/pkg/sha256.h
+SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/storage/storage.h src/storage/storage_priv.h src/svcreg/svcreg.h src/pkg/sha256.h
 $(B)/aether-sessiond: src/users/sessiond.c $(USERSRC) $(IPCSRC) $(SYSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/users/sessiond.c $(USERSRC) $(IPCSRC)
 $(B)/aether-netd: src/netmgr/netd.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(B)
@@ -228,7 +228,10 @@ $(T)/test_storage: tests/test_storage.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(T)
 $(T)/test_svcreg: tests/test_svcreg.c $(REGSRC) $(IPCSRC) src/svc/ass_util.c src/svc/ass_def.c $(SYSHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_svcreg.c $(REGSRC) src/ipc/aperm.c src/svc/ass_util.c src/svc/ass_def.c
 
-NEWTEST := $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_svcreg
+$(T)/test_storage_p1: tests/test_storage_p1.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Werror -Wno-unused-result -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ tests/test_storage_p1.c $(STORSRC) $(IPCSRC)
+
+NEWTEST := $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg
 unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
 	$(T)/test_alog
 	$(T)/test_bootstate
@@ -238,6 +241,7 @@ unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config
 	$(T)/test_users
 	$(T)/test_netmgr
 	$(T)/test_storage
+	$(T)/test_storage_p1
 	$(T)/test_svcreg
 	$(T)/test_ass_def
 	$(T)/test_ass_graph
@@ -272,6 +276,8 @@ pm-test: $(B)/aether-pm
 # BusyBox (fetched + built from the pinned tarball) is a prerequisite: the init/daemon integration tests skip (exit 77) without it.
 integration: all $(B)/busybox $(T)/aether-init-test $(T)/aether-init-test-mounts $(T)/aether-init-test-emerg $(T)/aether-init-test-rescue
 	tests/test_fetch.sh
+	tests/test_kernel_config.sh
+	tests/test_kernel_select.sh
 	tests/test_config_cli.sh
 	tests/test_mkinitramfs.sh
 	tests/test_net.sh
@@ -279,9 +285,13 @@ integration: all $(B)/busybox $(T)/aether-init-test $(T)/aether-init-test-mounts
 	tests/integration-ass.sh
 	bash tests/integration-core.sh
 	bash tests/integration-sys.sh
+	bash tests/integration-storage.sh
 	bash tests/integration-daemons.sh
 
 test: unit integration pm-test
+
+storage-tools:
+	tools/build-storage-tools.sh
 
 busybox:
 	tools/build-busybox.sh
@@ -323,6 +333,15 @@ disk-image: disk-rootfs
 
 qemu-disk-test: initramfs disk-image
 	tests/qemu-disk-test.sh
+
+# P1.3/P1.4 on a real kernel (own kernel by default; KERNEL_FLAVOR=standin for the Ubuntu stand-in). Needs `make storage-tools`.
+qemu-storage-test: all storage-tools
+	tests/qemu-storage-test.sh
+
+# P1.1: which kernel would the QEMU tests boot, and does config/kernel.fragment satisfy a given .config? (make kernel-check CONFIG=path)
+kernel-check:
+	@tools/kernel-path.sh --describe
+	@if [ -n "$(CONFIG)" ]; then tools/check-kernel-config.sh config/kernel.fragment "$(CONFIG)"; fi
 
 compat-runtime:
 	tools/fetch-compat-runtime.sh

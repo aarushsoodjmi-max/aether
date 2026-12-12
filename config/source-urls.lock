@@ -6,3 +6,10 @@
 # sandbox, so the mirror (docs/dependencies.md) is the supported source for offline and CI builds.
 busybox-1.37.0.tar.bz2 https://busybox.net/downloads/busybox-1.37.0.tar.bz2 https://sources.buildroot.net/busybox/busybox-1.37.0.tar.bz2
 linux-7.2.10.tar.xz https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.10.tar.xz https://www.kernel.org/pub/linux/kernel/v7.x/linux-7.2.10.tar.xz
+# Storage tools (Phase 1, P1.3/P1.4: fsck, GPT partitioning, mkfs). Upstream release tarballs as redistributed unchanged in the Ubuntu
+# archive (the "orig" tarball of the source package); the sha256 values were cross-checked against the archive's signed Sources index
+# (noble: e2fsprogs 1.47.0-2.4~exp1ubuntu4, util-linux 2.39.3-9ubuntu6, dosfstools 4.2-1.1build1). The hash in checksums/sources.sha256 is
+# what is enforced; the URL is only where to look.
+e2fsprogs_1.47.0.orig.tar.gz http://archive.ubuntu.com/ubuntu/pool/main/e/e2fsprogs/e2fsprogs_1.47.0.orig.tar.gz https://mirrors.kernel.org/ubuntu/pool/main/e/e2fsprogs/e2fsprogs_1.47.0.orig.tar.gz
+util-linux_2.39.3.orig.tar.xz http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/util-linux_2.39.3.orig.tar.xz https://mirrors.kernel.org/ubuntu/pool/main/u/util-linux/util-linux_2.39.3.orig.tar.xz
+dosfstools_4.2.orig.tar.gz http://archive.ubuntu.com/ubuntu/pool/main/d/dosfstools/dosfstools_4.2.orig.tar.gz https://mirrors.kernel.org/ubuntu/pool/main/d/dosfstools/dosfstools_4.2.orig.tar.gz

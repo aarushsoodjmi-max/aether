@@ -8,6 +8,9 @@
 #   KERNEL_TARBALL=/path/to/linux-X.Y.Z.tar.xz a tarball (its sha256 must be listed in checksums/sources.sha256
 #                                              or passed as KERNEL_SHA256=<hash>)
 # Out-of-tree build: the kernel source is never modified.
+# The result (build/kernel/bzImage) is Aether's OWN kernel: the default guest kernel of every QEMU test and tools/run-qemu*.sh
+# (tools/kernel-path.sh). The Ubuntu stand-in lives in build/kernel/standin/ and is never written by this script.
+# config/kernel.fragment is verified against the final .config (tools/check-kernel-config.sh); the build fails if an option was dropped.
 set -euo pipefail
 
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,6 +46,8 @@ LOG="$PROJECT/build/logs/kernel.log"
     make -C "$KERNEL_SRC" O="$OBJ" x86_64_defconfig
     "$KERNEL_SRC/scripts/kconfig/merge_config.sh" -m -O "$OBJ" "$OBJ/.config" "$PROJECT/config/kernel.fragment"
     make -C "$KERNEL_SRC" O="$OBJ" olddefconfig
+    # merge_config/olddefconfig drop options with unmet dependencies without an error: prove every fragment line survived.
+    "$PROJECT/tools/check-kernel-config.sh" "$PROJECT/config/kernel.fragment" "$OBJ/.config"
     make -C "$KERNEL_SRC" O="$OBJ" -j"$JOBS" bzImage
 } >"$LOG" 2>&1 || { echo "kernel build failed; see $LOG" >&2; tail -n 20 "$LOG" >&2; exit 1; }
 

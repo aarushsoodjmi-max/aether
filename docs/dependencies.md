@@ -7,7 +7,7 @@ and can be served from a mirror so that a build never depends on an upstream hos
 |---|---|---|---|
 | `build-dep` (libsodium-dev, libsodium23 .debs) | `config/build-deps.lock` (SHA-512) | `tools/fetch-build-deps.sh` | linking `aether-pm` (Ed25519) |
 | `compat-runtime` (glibc 2.39 runtime, libgcc, libstdc++, zlib .debs) | `config/compat-runtime.lock` (SHA-512) | `tools/fetch-compat-runtime.sh` | the ELF-compat image and its packages |
-| `source` (BusyBox tarball, Linux kernel tarball) | `checksums/sources.sha256` (SHA-256) + `config/source-urls.lock` (URLs) | `tools/fetch-sources.sh` (called by `build-busybox.sh`, `build-kernel.sh`) | static BusyBox, `make kernel` |
+| `source` (BusyBox tarball, Linux kernel tarball, **and since Phase 1: e2fsprogs 1.47.0, util-linux 2.39.3, dosfstools 4.2**) | `checksums/sources.sha256` (SHA-256) + `config/source-urls.lock` (URLs) | `tools/fetch-sources.sh` (called by `build-busybox.sh`, `build-kernel.sh`, `build-storage-tools.sh`) | static BusyBox, `make kernel` |
 | `test-env` (QEMU 8.2.2 closure, zstd, kmod, stand-in Ubuntu kernel + modules .debs) | `config/test-env.lock` (SHA-512) | `tools/setup-test-env.sh` | the QEMU suites |
 
 `tools/resolve-test-env-lock.sh` resolves the test-env closure with an isolated empty dpkg status (no host package state) and records the full QEMU runtime dependency closure; the kernel image/modules are pinned separately as test inputs.
@@ -15,6 +15,8 @@ and can be served from a mirror so that a build never depends on an upstream hos
 BusyBox and kernel sources are **not committed** (`.gitignore` excludes `dl/`, fetched archives and extracted trees).
 BusyBox is extracted under `build/src/`, the kernel under `build/kernel-src/<version>/`; the sources are never modified and
 never generated into inside a tracked directory.
+
+The three storage-tool tarballs (`e2fsprogs_1.47.0.orig.tar.gz`, `util-linux_2.39.3.orig.tar.xz`, `dosfstools_4.2.orig.tar.gz`) are the unmodified upstream release tarballs as redistributed in the Ubuntu archive; their SHA-256 values were checked against the archive's signed `Sources` index when they were pinned (103 pins in total now). They are built static into `build/bin/` by `tools/build-storage-tools.sh` (`make storage-tools`) and installed into the image by `tools/build-rootfs.sh`. Upstream author signatures were not verified.
 
 ## Resolution order (`tools/lib/fetch.sh`)
 1. **Download cache** `dl/` (override: `AETHER_DL_DIR`). Hits are re-verified; a corrupt cache file is discarded.

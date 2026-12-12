@@ -7,10 +7,10 @@
 #   KERNEL=... INITRD=... tests/qemu-init-test.sh
 set -uo pipefail
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
-KERNEL="${KERNEL:-$PROJECT/build/kernel/bzImage}"
 INITRD="${INITRD:-$PROJECT/build/aether-initramfs.cpio.gz}"
 command -v qemu-system-x86_64 >/dev/null || { echo "SKIP: qemu-system-x86_64 not installed"; exit 77; }
-[[ -f "$KERNEL" ]] || { echo "SKIP: no kernel at $KERNEL"; exit 77; }
+KERNEL="$("$PROJECT/tools/kernel-path.sh" --require)" || exit $?     # own kernel by default; KERNEL_FLAVOR=standin / KERNEL=... to override
+echo "kernel: $("$PROJECT/tools/kernel-path.sh" --describe)"
 [[ -f "$INITRD" ]] || { echo "FAIL: no initramfs at $INITRD (run 'make initramfs')"; exit 1; }
 export KERNEL INITRD
 

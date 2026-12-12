@@ -1,6 +1,6 @@
 # Building and testing
 
-Host needs: gcc, make, python3, binutils (`readelf`), `dpkg-deb`, curl, root (integration tests use namespaces/chroot). Optional: Python Pillow
+Host needs: gcc, make, python3, binutils (`readelf`), `dpkg-deb`, curl, e2fsprogs (`mke2fs`, `debugfs`), root (integration tests use namespaces/chroot). Optional: Python Pillow
 (only for `tools/gen-font.py` and PNG screenshots). Nothing is installed system-wide; everything lands under `build/`.
 
 ```

@@ -204,16 +204,24 @@ static void mount_fstab(void)
     if (!f)
         return;                      /* no fstab: nothing to mount */
     while (fgets(line, sizeof(line), f)) {
-        char src[128], target[256], type[32], opts[128] = "defaults", extra[8];
+        char src[128], target[256], type[32], opts[128] = "defaults", dump[8], pass[8], extra[8];
         char *p = line;
 
         ln++;
         while (*p == ' ' || *p == '\t') p++;
         if (*p == '#' || *p == '\n' || *p == '\0')
             continue;
-        int n = sscanf(p, "%127s %255s %31s %127s %7s", src, target, type, opts, extra);
-        if (n < 3 || n > 4 || target[0] != '/' || strstr(target, "..")) {
+        /* SOURCE TARGET TYPE [OPTIONS [DUMP [PASS]]]: the standard six fields; DUMP and PASS are aether-stored's business. */
+        int n = sscanf(p, "%127s %255s %31s %127s %7s %7s %7s", src, target, type, opts, dump, pass, extra);
+        if (n < 3 || n > 6 || target[0] != '/' || strstr(target, "..")) {
             fprintf(stderr, "Aether: fstab line %d invalid; skipped\n", ln);
+            continue;
+        }
+        /* Block-backed entries are mounted by aether-stored (Phase 1, P1.3): it runs fsck according to PASS and falls back to
+         * read-only on failure. Mounting them here would bypass both. Only pseudo/virtual filesystems are init's. */
+        if (strncmp(src, "/dev/", 5) == 0 || strncmp(src, "UUID=", 5) == 0 || strncmp(src, "LABEL=", 6) == 0 ||
+            strncmp(src, "PARTUUID=", 9) == 0) {
+            printf("Aether: fstab: %s is block-backed; left to aether-stored (fsck policy, read-only fallback)\n", target);
             continue;
         }
         if (n_mounted >= MAX_MOUNTS) {
@@ -300,6 +308,18 @@ static void shutdown_system(AetherService *services, int count, int action)
 
     sync();
     unmount_all();
+#ifndef AETHER_TEST
+    /* A disk-booted root stays mounted read-write until here; remounting it read-only marks an ext4 root clean so the next
+     * boot does not start with a journal replay / forced fsck. It fails with EBUSY while any file on it is open for writing,
+     * and init's own boot log is one, so close that first (every other process is already gone). On an initramfs root the
+     * remount fails harmlessly. */
+    alog_close(&blog);
+    if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY, NULL) == 0)
+        printf("Aether: root filesystem remounted read-only\n");
+    else
+        printf("Aether: root filesystem not remounted read-only: %s\n", strerror(errno));
+    fflush(stdout);
+#endif
     sync();
     do_reboot(action);
 }

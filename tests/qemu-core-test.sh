@@ -4,9 +4,9 @@
 # shutdown. Builds a private initramfs (nothing under config/ is changed). Exits 77 without QEMU or a kernel.
 set -uo pipefail
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
-KERNEL="${KERNEL:-$PROJECT/build/kernel/bzImage}"
 command -v qemu-system-x86_64 >/dev/null || { echo "SKIP: qemu-system-x86_64 not installed"; exit 77; }
-[[ -f "$KERNEL" ]] || { echo "SKIP: no kernel at $KERNEL"; exit 77; }
+KERNEL="$("$PROJECT/tools/kernel-path.sh" --require)" || exit $?     # own kernel by default; KERNEL_FLAVOR=standin / KERNEL=... to override
+echo "kernel: $("$PROJECT/tools/kernel-path.sh" --describe)"
 
 TMP="$(mktemp -d /tmp/aether-qemu-core-XXXXXX)"
 trap 'rm -rf -- "$TMP"' EXIT

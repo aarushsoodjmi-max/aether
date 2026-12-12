@@ -74,6 +74,8 @@ int aipc_daemon_run(const AipcDaemon *d, const char *ipc_dir)
         if (d->tick)
             d->tick(d->ctx);
     }
+    if (d->stopping)
+        d->stopping(d->ctx);
     close(lfd);
     unlink(path);
     close(sfd);

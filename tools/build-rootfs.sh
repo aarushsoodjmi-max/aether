@@ -9,6 +9,8 @@
 #   SERVICES_DIR  service .conf files    (default config/services)  [Aether Init]
 #   ASS_SERVICES_DIR  *.service files    (default config/ass/services) [Aether System Services]
 #   BUSYBOX       busybox binary         (default build/bin/busybox)
+#   FSTAB         fstab to install       (default config/fstab)
+#   STORAGE_TOOLS=1  require the pinned e2fsck/mke2fs/sfdisk/mkswap/mkfs.fat in the image (make storage-tools); default: optional
 #   NO_IMAGE=1    only assemble the rootfs directory
 set -euo pipefail
 
@@ -76,7 +78,8 @@ if compgen -G "$ASS_SERVICES_DIR/*.service" >/dev/null; then
 fi
 ass_check="$("$BIN/assctl" check "$ROOT/etc/aether/ass/services" 2>&1)" \
     || { echo "ASS service definitions invalid:" >&2; echo "$ass_check" >&2; exit 1; }
-[[ -f "$PROJECT/config/fstab" ]] && install -m 0644 "$PROJECT/config/fstab" "$ROOT/etc/aether/fstab"
+FSTAB="${FSTAB:-$PROJECT/config/fstab}"          # tests substitute their own (block-backed lines for aether-stored)
+[[ -f "$FSTAB" ]] && install -m 0644 "$FSTAB" "$ROOT/etc/aether/fstab"
 # Core configuration (system/boot/services/logging .conf): written by aether-config, which creates only
 # files that do not exist (never overwrites), then validated before packing.
 "$BIN/aether-config" init "$ROOT/etc/aether" >/dev/null \
@@ -101,6 +104,13 @@ install -m 0755 "$BIN/assctl"         "$ROOT/bin/assctl"
 install -m 0755 "$BIN/aether-sessiond" "$ROOT/bin/aether-sessiond"
 install -m 0755 "$BIN/aether-netd"     "$ROOT/bin/aether-netd"
 install -m 0755 "$BIN/aether-stored"   "$ROOT/bin/aether-stored"
+# Upstream storage tools for fsck / GPT / mkfs (tools/build-storage-tools.sh; static, pinned). Optional so a plain image still builds
+# offline; STORAGE_TOOLS=1 makes their absence an error. stored finds them in /usr/sbin and reports "e2fsck is not installed" otherwise.
+for t in e2fsck mke2fs sfdisk mkswap mkfs.fat; do
+    if [[ -x "$BIN/$t" ]]; then install -m 0755 "$BIN/$t" "$ROOT/usr/sbin/$t"
+    elif [[ "${STORAGE_TOOLS:-0}" == 1 ]]; then echo "missing $BIN/$t (run 'make storage-tools')" >&2; exit 1
+    else echo "note: $t not in the image (run 'make storage-tools'); aether storage fsck/partition/mkfs will report it missing" >&2; fi
+done
 install -m 0755 "$PROJECT/config/aether-svcd-start" "$ROOT/bin/aether-svcd-start"
 mkdir -p "$ROOT/etc/aether/mounts.d" "$ROOT/var/lib/aether/ass/registry" "$ROOT/usr/lib/aether/services" \
          "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"

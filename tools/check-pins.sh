@@ -55,7 +55,7 @@ if git -C "$PROJECT" rev-parse --git-dir >/dev/null 2>&1; then
     [[ -z "$t" ]] || bad "third-party archives or fetched sources are tracked: $(echo "$t" | head -5 | tr '\n' ' ')"
 fi
 # Only these may exist in the repository root (this is what catches stray files such as a stray .whl).
-ROOT_ALLOW='^(\.git|\.github|\.gitignore|Makefile|README\.md|LICENSE|checksums|config|docs|src|tests|tools|build|dl|mirror|DEV_STAGES\.md)$'
+ROOT_ALLOW='^(\.git|\.github|\.gitignore|Makefile|README\.md|LICENSE|checksums|config|docs|src|tests|tools|build|dl|mirror|DEV_STAGES\.md|current_stage\.md)$'
 for e in $(ls -A "$PROJECT"); do [[ "$e" =~ $ROOT_ALLOW ]] || bad "unexpected entry in repository root: $e"; done
 
 [[ $fail -eq 0 ]] && echo "check-pins: OK ($n pins, sources/URLs consistent, no stray inputs)"

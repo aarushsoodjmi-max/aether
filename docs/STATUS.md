@@ -27,9 +27,59 @@ that were true when written; where they differ from this file, this file is righ
 * Test-env fix evidence: `bash -n` OK for touched scripts; `tools/check-pins.sh` => `OK (100 pins, sources/URLs consistent, no stray inputs)`; `tests/test_fetch.sh` => `FETCH SUMMARY pass=36 fail=0`; `bash tools/setup-test-env.sh` completed; `build/hosttools/bin/qemu-system-x86_64 --version` => `QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)`; extracted loader `--list` showed no `not found`. Resolver now uses isolated empty dpkg status and resolves full QEMU runtime closure (incl. `libsasl2-2`, `libnettle8t64`, `libhogweed6t64`, `libfuse3-3`); setup uses extracted ld-linux + project-local lib path (no host fallback) and narrow stale-root-owned recovery for known generated dirs only.
 * Commands/results (this session): `tools/ci.sh lint` PASS; `tools/ci.sh build` PASS; `tools/ci.sh unit` PASS (`489/489 GUI unit checks passed`, `unit-san: no sanitizer report on any run`); `tests/test_fetch.sh` PASS (36/36); `tests/test_config_cli.sh` PASS; `tests/test_mkinitramfs.sh` PASS; `tests/test_net.sh` PASS (live tests passed under sudo); `tests/integration-init.sh` PASS (sudo); `tests/integration-ass.sh` PASS (sudo); `bash tests/integration-core.sh` PASS (sudo); `bash tests/integration-sys.sh` PASS (sudo, `85 passed, 0 failed, 0 skipped, 1 blocked by host environment`); `bash tests/integration-daemons.sh` PASS (sudo); `make pm-test` PASS (`PARITY SUMMARY pass=36 fail=0`); `make compat-chroot-test` PASS (`COMPAT SUMMARY pass=17 fail=0`, sudo); `make compat-qemu-test` PASS (`COMPAT SUMMARY pass=17 fail=0`); `make gui-headless-test` PASS (`392/392 headless GUI checks passed`); `tools/ci.sh repro` PASS (`EXIT:0`); `tools/mirror.sh populate build/mirror` => `100 artifact(s) present, 0 missing`; `tools/ci.sh offline` PASS (`EXIT:0`, fresh clone, no-network namespace, mirror populated, built `all busybox` and passed `make unit && make integration pm-test`).
 * QEMU evidence: full `tools/ci.sh qemu` run passed earlier in this session (`ALL PASSED` in `/tmp/aether-qemu-ci.log`, covering boot/init/ass/core/rescue; that invocation ended with a stray shell line from an in-progress script edit, but the suite output was PASS). Afterward, clean `ci qemu` reruns hit intermittent timing flakes in `qemu-boot-test`/`qemu-init-test` legacy under load (`missing heartbeat: running`/`legacy-shell-ok` timeout), while standalone `tests/qemu-boot-test.sh` passed and `tests/qemu-core-test.sh` passed its checks (`PASS: clean poweroff`, `PASS: QEMU exited after poweroff (rescue)`; log contained 2 FAIL lines for `stage.services-start=`/`stage.runtime-dirs=` in that rerun). Treat QEMU as previously passing in this session but not cleanly re-green on the final rerun; rerun on a quiet host for closure-grade QEMU evidence.
-* Not closed/verified: CI green on remote is not verified from this environment. P0.5 EliteBook hardware evidence remains owner-reported/unrecorded (no `docs/evidence/` record) — do not treat hardware as tested. Phase 1 work not started.
+* Not closed/verified: CI green on remote is not verified from this environment. P0.5 EliteBook hardware evidence remains owner-reported/unrecorded (no `docs/evidence/` record) — do not treat hardware as tested. *(The sentence "Phase 1 work not started" that stood here was already stale: Phase 1 Part 1, the initramfs-to-disk root handoff, existed, and Phase 1 Part 2 is recorded in the next section.)*
 
-## Test totals (measured)
+## Phase 1, Part 2 (P1.1 own-kernel default, P1.3 stored storage management, P1.4 partition/format wrappers)
+* Scope: exactly those three items. No bootloader, recovery entry, install-to-disk, swap/zram or later-phase work. `DEV_STAGES.md` was **not in the supplied ZIP** (the task named it; `tools/check-pins.sh` expects it at the root), so the task text, `current_stage.md` and this file were the only specification used; the P1.x numbering was taken from the task, not from that file.
+* Host: x86-64 Linux container (kernel 6.18, Firecracker), root, 1 CPU, **no KVM**, gcc 13.3.0, no hardware. QEMU 8.2.2 with the stand-in kernel Ubuntu `7.0.0-44-generic`. BusyBox was **not** the pinned build: `busybox.net`/buildroot are unreachable here, so Ubuntu `busybox-static 1.36.1` (sha256 `944b2728...e0ed`) stood in; it lacks the `blkid` applet and is the likely cause of the one pre-existing failure below. The test-env lock was regenerated into `/tmp` with `tools/resolve-test-env-lock.sh` because the committed `libzstd1` pin is no longer served; **no committed lock was changed**. The pinned libsodium and the three new storage-tool tarballs were fetched through the project's own mechanism.
+* **Own kernel was not built** (kernel.org unreachable). Every QEMU number below ran on the stand-in via `KERNEL_FLAVOR=standin`, which is exactly the situation the new selection logic labels explicitly.
+
+### Results (all measured in this session; counts are PASS lines)
+| Item | Evidence level reached | Result |
+|---|---|---|
+| Build `make all` under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes -Werror` | compiled | clean |
+| `make unit` (baseline in this sandbox before the change: 1565 PASS, 0 FAIL) | unit-tested | **1821 PASS, 0 FAIL** (+256 = the new suite) |
+| `make unit-san` (ASan + UBSan, `halt_on_error=1`, leak detection) | unit-tested | 1821 PASS, 0 FAIL, no sanitizer report |
+| `tests/test_storage.c` (the original suite, **unchanged**) | unit-tested | 135 PASS (+1 SKIPPED: real `mount(2)`, now covered by the integration test) |
+| `tests/test_storage_p1.c` (new: runner, fstab parser, GPT reader, fsck classification, mount/fsck/fallback/state/boot-pass/shutdown pipeline with fake ops, every partition/mkfs gate) | unit-tested | **256 PASS, 0 FAIL** |
+| `tests/test_kernel_config.sh` (fragment verifier, built-in policy, symbol names vs the stand-in's config) | integration-tested (shell) | 36/36 |
+| `tests/test_kernel_select.sh` (own default, explicit stand-in, no silent fallback, `run-qemu.sh` boots the selected file, Python GUI resolver, no hardcoded kernel path) | integration-tested (shell) | 43/43 |
+| `tests/integration-storage.sh`: real aether-stored/CLI/ASS/init(test build), **real kernel mounts, real loop devices, real pinned e2fsck/mke2fs/sfdisk/mkswap/mkfs.fat**, independent witnesses (`sfdisk -d`, `blkid`, `dumpe2fs`, `debugfs`, `e2fsck -fn`) | integration-tested | **78 PASS, 0 FAIL, 2 documented skips**; 8 consecutive runs identical after the fixes, and it passed again in later runs (an earlier run was flaky because of a test race plus an over-strong assertion; both fixed, see findings 5-6) |
+| `tests/qemu-storage-test.sh`: real init + ASS + stored on a real kernel, real virtio disks, real GPT re-read (`/dev/vdb1..3`), ESP/swap/ext4 formatting, gates, orderly unmount via ASS, damaged-disk boot | QEMU-tested (stand-in kernel) | **42 PASS, 0 FAIL** (two runs) |
+| **Disk boot** `tests/qemu-disk-test.sh` (initramfs -> `switch_root` to ext4 disk root -> poweroff -> reboot, state persists) | QEMU-tested (stand-in kernel) | **13/13**: the 8 original checks + 5 added in this patch (root device refused by `aether storage partition/mkfs` on a real disk-root system, init remounts the root read-only at poweroff, host `dumpe2fs` shows no `needs_recovery` afterwards) |
+| `qemu-boot-test` / `qemu-init-test` / `qemu-ass-test` / `qemu-core-test` (existing, kernel selection plumbing + init change) | QEMU-tested (stand-in) | 6/6, 17/17, 14/14, 25/25 |
+| Other integration: `integration-init` 62, `integration-core` 47, `integration-sys` 93, `integration-daemons` 28, `test_fetch` 36, `test_config_cli` 23, `test_mkinitramfs` 9, `test_net` 29 | integration-tested | all pass |
+| `tools/check-pins.sh` (103 pins), `tools/check-test-wiring.sh` | - | OK |
+
+**Pre-existing failure, not caused by this patch:** `tests/integration-ass.sh` fails 1 check (`duplicates (before=0 after=0)`, 31 pass) in this sandbox. The identical failure occurs on the pristine ZIP built the same way. (`make integration` stops at that script, so the scripts after it were run individually; the numbers above are from those runs.)
+**Also pre-existing:** `tools/check-pins.sh` failed on the pristine ZIP (`unexpected entry in repository root: current_stage.md`); `current_stage.md` is now allowed in its root allow-list.
+
+### Follow-up validation (2026-12-12, GCC 16.2.1)
+* `make storage-tools` now builds all five static tools. The C23 `bool` issue is fixed by pinning `-std=gnu17`; util-linux no longer links unavailable static ncurses, and its script reconfigures object trees created with the old options.
+* `make kernel` built the pinned Linux 7.2.10 kernel; the final `.config` passed all 64 fragment checks. Own-kernel QEMU results: base boot **6/6**, storage **42/42**, persistent disk boot **13/13**. Disk-image builds normalize inode ownership to root; two independently generated images compared byte-identically.
+* `make unit-san` completed without ASan/UBSan reports. The stand-in storage QEMU suite also passed **42/42** with the rebuilt tools.
+* The first owner-host `sudo tests/integration-storage.sh` run had **79 PASS, 1 FAIL, 0 SKIP** because a fixture assumed `/dev/sda` had a device node. The fixture now uses a unique unlisted `/dev/aether-unlisted-PID` path; rerun passed **80 PASS, 0 FAIL, 0 SKIP**.
+
+### Not run / unverified
+* **Compilers/storage tools:** the original report was measured with GCC 13.3; a follow-up here used GCC 16.2.1. `make storage-tools` now builds all five static tools successfully with GCC 16: e2fsprogs is pinned to `-std=gnu17` (avoids the C23 `bool` keyword conflict), and util-linux is configured with both ncurses variants disabled (no static ncurses dependency). Its script also reconfigures an existing util-linux object tree made with the old options. `KERNEL_FLAVOR=standin tests/qemu-storage-test.sh` passed 42/42 with these tools.
+* Own kernel built and boot-tested as above. The module-`insmod` workaround (`tools/stage-gui-modules.sh`, `aether-session`) is **kept** until GUI QEMU suites pass on the own kernel.
+* GUI QEMU suites (`gui-qemu-test`, `gui-interactive-test`), `compat-*`, `pm-test`, `repro-check`, `tools/ci.sh offline`, and the CI workflow on real runners: **not run** (the GUI/compat initramfs needs the pinned glibc `2.39-0ubuntu8.9`, no longer served; the others were out of scope or too slow). The GUI Python tests' kernel resolution was unit-checked through `test_kernel_select.sh` and the scripts were seen to SKIP cleanly, but they did not boot.
+* `tools/repro-check.sh` was not run with the new tools; reproducibility of the storage-tool builds is **unverified**.
+* **Hardware: no record in `docs/evidence/`; nothing is hardware-tested.** The EliteBook commands are in the final report.
+* fsck of large or slow filesystems, the 300 s default timeout on real slow media, and failures of a device in the middle of an operation were not exercised (timeouts are tested with fake and real sleeping programs).
+
+### Findings made while doing this work
+Items 1-4 were bugs in the first drafts of the *new* code, caught by the new tests before this patch; they are listed so the evidence is honest about what the tests caught, not because the previous release had them. Items 5-7 concern the existing system or its environment.
+1. `STORAGE_GUID_LINUX` was mistyped (`...477DEF`, the real value ends `...477DE4`): found by the unit test and confirmed against `sfdisk -d` in the integration test, before it could be written to a disk.
+2. The first fake-ops test run was silently using the **real** runner (the injected `run` op was not copied by `storage_new`), found because a fake `e2fsck` unexpectedly "ran".
+3. Tool discovery fell back to the host's `/usr/sbin/e2fsck` in test trees; the override now replaces the system directories.
+4. The shutdown unmount loop did not record which targets it had already handled, so every retry round repeated them.
+5. A disk root was **never cleanly unmounted** at poweroff: init's own boot log kept it busy (`needs_recovery` stayed set; the earlier "Filesystem state: clean" is not a valid indicator and was removed from my checks). Init now closes its log and remounts the root read-only (verified on a real boot).
+6. `e2fsck -p` can update the primary superblock's `s_wtime`, `s_kbytes_written`, and checksum even when it refuses to repair. Tests allow only these bookkeeping-field offsets; read-only mount with journal replay disabled does not modify filesystem data.
+7. The original sandbox kernel had `CONFIG_EFI_PARTITION` unset, so loop devices exposed no partitions; the integration test used offset loop devices there, while QEMU covered real partition nodes.
+8. The disk-image builder preserved the build user's UID on files in the ext4 image; ASS then correctly rejected system service definitions as untrusted. `tools/mk-disk-image.sh` now normalizes image inode ownership to root, and the own-kernel persistent disk test passes.
+
+## Test totals (measured, Phase 0 run; see the Phase 1 Part 2 section above for the current additions)
 | Suite | Result |
 |---|---|
 | Build, `make all`, `-Werror` | clean |
@@ -86,16 +136,20 @@ PASS/FAIL counts) so nothing has to be typed from memory; the steps to close thi
 | KMS dumb-buffer display backend | yes | yes | - | - | bochs-drm only | Intel HD 520 / i915: no |
 | evdev input + hotplug | yes | yes | keymap only | - | PS/2, usb-tablet, virtio-tablet | no |
 | `aether-pm` HTTP(S) repositories | yes (shells out to wget/curl) | yes | - | **not tested** | not tested | no |
-| Aether's own kernel build (`make kernel`) | yes | n/a | - | - | not run in Phase 0 | owner-reported, unrecorded |
+| Aether's own kernel build (`make kernel`) and `config/kernel.fragment` (drivers built in; verified against the final `.config` by `tools/check-kernel-config.sh`) | yes | yes | verifier: 64 fragment options | - | base 6/6, storage 42/42, disk 13/13 | no |
+| Own-kernel-by-default selection for all QEMU tests/tools (`tools/kernel-path.sh`, stand-in only via `KERNEL_FLAVOR=standin`) | yes | n/a | 41 PASS + 2 cases skipped when own kernel is present | yes | base, storage and disk suites use the own kernel by default | no |
+| Storage management (Phase 1): fstab + definitions, fsck by PASS, read-only fallback, degraded state, orderly unmount via ASS, `aether storage fsck/mount-all/umount-all/fstab/degraded` | yes | yes | 256 + 135 | prior sandbox: 78 PASS + 2 skips; owner-host: 80 PASS, 0 FAIL, 0 SKIP | 42 own + 42 stand-in; disk test 13 own | no |
+| Partition/format wrappers (`aether storage partition/mkfs`: GPT, ESP, ext4, swap; dry-run default, confirmation, root/mounted/swap gates, verified result) | yes | yes | in the 256 | yes (loop devices, image files) | yes (real virtio disk, real GPT re-read) | no |
+| Pinned storage tools (e2fsprogs 1.47.0, util-linux 2.39.3, dosfstools 4.2), static, in the image | yes | n/a | - | built and used by the integration test | used by the QEMU test | no; upstream signatures not verified; reproducibility not checked |
 | Dependency pinning, fetch, mirror, offline build (Phase 0) | yes | n/a (shell) | 36 hermetic checks | offline build proven | - | - |
 | Reproducible build check (Phase 0) | yes | n/a (shell) | self-test | 39 artifacts identical | - | - |
 
 ## Not implemented (do not assume)
-- Disk root / `switch_root` / persistent storage; the whole system runs from an initramfs.
+- Installation to disk, bootloader (UEFI/BIOS), recovery boot entry, swap/zram. (A disk root via `switch_root` and the storage manager exist: QEMU-tested; not hardware-tested.)
 - Running **existing Linux GUI applications**: no X11 or Wayland compatibility layer. See `compat.md`.
 - Real GPU drivers: the session only loads `bochs` and `virtio-gpu`.
 - Touchpads/I2C-HID, USB input beyond the QEMU tablets, audio, networking beyond static config, power management.
-- Password login/PAM, live network configuration, formatting/partitioning.
+- Password login/PAM, live network configuration. LVM/RAID/crypto, MBR partitioning, in-place partition editing, resize.
 - Package manager: maintainer scripts and triggers, config-file preservation, compression, key revocation, index expiry, per-repo key pinning. See `aether-package-manager.md`.
 - Aether-native libc, loader or kernel. The glibc runtime is a temporary upstream import.
 
@@ -115,4 +169,4 @@ PASS/FAIL counts) so nothing has to be typed from memory; the steps to close thi
 
 **Core v0.2:** boot targets, boot stages/status, runtime dirs, ASS `WANTED_BY` and health, `alog` with rotation, config `set`/`backup`/`restore`/`validate`, hardware discovery, `aether` CLI, reproducible initramfs. Deferred: user/session config defaults, hardware preferences, network defaults, ASS definition reload, migrating init services into ASS, unified ASS/alog backend, hotplug tracking.
 
-**v0.3:** `aipc` IPC, `aperm`, daemon loop; `sessiond` (users/groups/sessions, no login); `netd` (observation + profiles, no live changes); `stored` (devices/mount definitions; real `mount(2)` is the one SKIPPED unit check); package-provided services; CLI extensions and `system audit`. The `integration-sys` privilege-separation checks pass here (the earlier "BLOCKED by host" was a property of another host's expired `nobody` account); a properly isolated privilege-separation test is still to be written (P2.9).
+**v0.3:** `aipc` IPC, `aperm`, daemon loop; `sessiond` (users/groups/sessions, no login); `netd` (observation + profiles, no live changes); `stored` (devices/mount definitions; real `mount(2)` was the one SKIPPED unit check, now covered by `integration-storage.sh`); package-provided services; CLI extensions and `system audit`. The `integration-sys` privilege-separation checks pass here (the earlier "BLOCKED by host" was a property of another host's expired `nobody` account); a properly isolated privilege-separation test is still to be written (P2.9).

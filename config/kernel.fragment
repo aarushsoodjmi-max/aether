@@ -1,7 +1,12 @@
-# Aether kernel configuration fragment (merged over x86_64_defconfig).
-# Minimum for: initramfs boot, serial console, devtmpfs, proc/sys, ELF + scripts.
-# STATUS: written without a kernel tree available; unverified until
-# `make kernel` has been run once against a pinned kernel release.
+# Aether kernel configuration fragment (merged over x86_64_defconfig by tools/build-kernel.sh).
+# Everything Aether needs to boot, mount its disk root and run the desktop is built IN (=y), never a module: the
+# initramfs has no module loader step and the project's own kernel must not depend on a /lib/modules tree.
+# STATUS: symbol names were checked against the pinned Ubuntu stand-in kernel's config (7.0.0-44; tests/test_kernel_config.sh),
+# but this fragment has NOT been built against the pinned 7.2.10 source in any recorded run. tools/build-kernel.sh now fails
+# if the final .config does not contain every line below (tools/check-kernel-config.sh), so a silently dropped option
+# (unmet dependency, renamed symbol) is caught the first time `make kernel` is run. Until then: unverified.
+
+# --- initramfs boot, console, pseudo filesystems, executables -----------------------------------------------------
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_RD_GZIP=y
 CONFIG_DEVTMPFS=y
@@ -19,8 +24,59 @@ CONFIG_BINFMT_SCRIPT=y
 CONFIG_MAGIC_SYSRQ=y
 CONFIG_ACPI=y
 CONFIG_PCI=y
-# Storage / network groundwork for later milestones.
+
+# --- storage: the disk root must be mountable by the initramfs without loading a single module -------------------
+CONFIG_BLOCK=y
+CONFIG_VIRTIO=y
 CONFIG_VIRTIO_PCI=y
 CONFIG_VIRTIO_BLK=y
 CONFIG_VIRTIO_NET=y
+# real disks (SATA/AHCI and NVMe laptops such as the EliteBook)
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_ATA=y
+CONFIG_SATA_AHCI=y
+CONFIG_BLK_DEV_NVME=y
+# partition tables: GPT is what `aether storage partition` writes
+CONFIG_PARTITION_ADVANCED=y
+CONFIG_EFI_PARTITION=y
+CONFIG_MSDOS_PARTITION=y
+# filesystems: ext4 root/data, FAT for the EFI system partition, swap, loop devices for image-based work
 CONFIG_EXT4_FS=y
+CONFIG_EXT4_USE_FOR_EXT2=y
+CONFIG_FAT_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_NLS=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
+CONFIG_SWAP=y
+CONFIG_BLK_DEV_LOOP=y
+
+# --- display: QEMU std VGA (bochs) and virtio-gpu through KMS; i915 is NOT here (firmware + dependencies, later) ----
+CONFIG_DRM=y
+CONFIG_DRM_KMS_HELPER=y
+CONFIG_DRM_BOCHS=y
+CONFIG_DRM_VIRTIO_GPU=y
+
+# --- input and HID: PS/2 keyboard+mouse, USB HID (incl. QEMU usb-tablet), virtio-input (virtio-tablet) -------------
+CONFIG_INPUT=y
+CONFIG_INPUT_EVDEV=y
+CONFIG_INPUT_KEYBOARD=y
+CONFIG_KEYBOARD_ATKBD=y
+CONFIG_INPUT_MOUSE=y
+CONFIG_MOUSE_PS2=y
+CONFIG_SERIO=y
+CONFIG_SERIO_I8042=y
+CONFIG_HID=y
+CONFIG_HID_GENERIC=y
+CONFIG_USB_SUPPORT=y
+CONFIG_USB=y
+CONFIG_USB_HID=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_XHCI_PCI=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_EHCI_PCI=y
+CONFIG_USB_UHCI_HCD=y
+CONFIG_USB_OHCI_HCD=y
+CONFIG_VIRTIO_INPUT=y

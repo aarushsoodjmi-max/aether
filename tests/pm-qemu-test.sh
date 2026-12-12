@@ -3,9 +3,10 @@
 # Exit 77 (skip) without QEMU or a kernel.
 set -uo pipefail
 P="$(cd "$(dirname "$0")/.." && pwd)"
-KERNEL="${KERNEL:-$P/build/kernel/bzImage}"; INITRD="$P/build/aether-compat-initramfs.cpio.gz"
+INITRD="$P/build/aether-compat-initramfs.cpio.gz"
 command -v qemu-system-x86_64 >/dev/null || { echo "SKIP: no qemu-system-x86_64"; exit 77; }
-[[ -f "$KERNEL" ]] || { echo "SKIP: no kernel at $KERNEL"; exit 77; }
+KERNEL="$("$P/tools/kernel-path.sh" --require)" || exit $?     # own kernel by default; KERNEL_FLAVOR=standin / KERNEL=... to override
+echo "kernel: $("$P/tools/kernel-path.sh" --describe)"
 [[ -f "$INITRD" ]] || { echo "FAIL: build first: make compat-initramfs"; exit 1; }
 LOG="$(mktemp /tmp/aether-pm-qemu-XXXXXX.log)"; FIFO="$(mktemp -u /tmp/aether-pm-fifo-XXXXXX)"
 mkfifo "$FIFO"; trap 'rm -f "$LOG" "$FIFO"; kill $QP 2>/dev/null' EXIT

@@ -6,7 +6,9 @@
 #   tools/ci.sh build         make all under -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
 #   tools/ci.sh unit          make unit  +  make unit-san (ASan+UBSan, undefined behaviour fatal)
 #   tools/ci.sh integration   make integration pm-test (BusyBox from the pinned tarball)
-#   tools/ci.sh qemu          provision the pinned QEMU env, then the QEMU boot/init/ASS/core suites
+#   tools/ci.sh qemu          provision the pinned QEMU env, then the QEMU boot/init/ASS/core/disk/storage suites (on the stand-in
+#                             kernel unless an own kernel is built; stated in the log, never silent)
+#   tools/ci.sh kernel        make kernel (own kernel, pinned source), then boot/disk/storage suites on it; slow, run on a build host
 #   tools/ci.sh compat        glibc-compat chroot + QEMU suites (needs the pinned glibc runtime)
 #   tools/ci.sh gui           headless GUI suite
 #   tools/ci.sh repro         two clean builds must be byte-identical (tools/repro-check.sh)
@@ -52,8 +54,15 @@ job_unit()        { make unit && make unit-san; }
 job_integration() { make -j"$(nproc)" all busybox >/dev/null && make integration pm-test; }
 job_qemu() {
     tools/setup-test-env.sh >/dev/null || return 1
-    make qemu-test qemu-init-test qemu-ass-test qemu-core-test
+    # CI provisions the Ubuntu stand-in, not an own kernel (make kernel takes far too long here): say so explicitly. A machine that has
+    # built its own kernel uses it (tools/kernel-path.sh); there is never a silent fallback between the two.
+    if [[ -z "${KERNEL:-}" && -z "${KERNEL_FLAVOR:-}" ]] && ! KERNEL_FLAVOR=own tools/kernel-path.sh --require >/dev/null 2>&1; then
+        echo "ci: no own kernel built; running the QEMU suite on the pinned stand-in (KERNEL_FLAVOR=standin)"
+        export KERNEL_FLAVOR=standin
+    fi
+    make storage-tools qemu-test qemu-init-test qemu-ass-test qemu-core-test qemu-disk-test qemu-storage-test
 }
+job_kernel() { make kernel && KERNEL_FLAVOR=own make qemu-test qemu-disk-test qemu-storage-test; }
 job_compat()  { make compat-chroot-test compat-qemu-test; }
 job_gui()     { make gui-headless-test; }
 job_repro()   { tools/repro-check.sh; }
@@ -86,7 +95,7 @@ j="${1:-}"; [[ -n "$j" ]] || { sed -n '2,24p' "$0"; exit 2; }
 case "$j" in
     summary) printf '%-14s %-6s %6s %6s %8s\n' job status PASS FAIL seconds; awk -F'\t' '{r[$1]=sprintf("%-14s %-6s %6s %6s %8s",$1,$2,$3,$4,$5); if(!($1 in o)){o[$1]=++n; k[n]=$1}} END{for(i=1;i<=n;i++)print r[k[i]]}' "$OUT/summary.tsv" 2>/dev/null ;;   # latest run of each job
     all) job_all ;;
-    lint|build|unit|integration|qemu|compat|gui|repro|offline) run_job "$j" "job_$j" ;;
+    lint|build|unit|integration|qemu|kernel|compat|gui|repro|offline) run_job "$j" "job_$j" ;;
     mirror-health) run_job mirror-health job_mirror_health ;;
     *) sed -n '2,24p' "$0"; exit 2 ;;
 esac

@@ -15,14 +15,26 @@ static void started(void *ctx)
     if (g_automount) {
         int n = storage_automount(g_st, stderr);
 
-        fprintf(stderr, "stored: %d definition(s) automounted\n", n);
+        fprintf(stderr, "stored: %d filesystem(s) mounted at boot (fstab and definitions)\n", n);
     }
+}
+
+/* ASS stops services in reverse dependency order, so everything that REQUIRES=stored is already gone when SIGTERM arrives
+ * here: this is the "ordered through ASS" part of the orderly unmount (docs/storage.md). */
+static void stopping(void *ctx)
+{
+    int n;
+
+    (void)ctx;
+    n = storage_shutdown(g_st, stderr);
+    fprintf(stderr, "stored: %d filesystem(s) unmounted at shutdown\n", n);
 }
 
 static void usage(void)
 {
     puts("usage: aether-stored [--root DIR] [--ipc-dir DIR] [--no-automount]\n"
-         "  Serves storage queries and defined-mount operations on <ipc-dir>/stored.sock.");
+         "  Serves storage queries, fstab/definition mounts (fsck by PASS, read-only fallback) and partition/format wrappers\n"
+         "  on <ipc-dir>/stored.sock. On SIGTERM it unmounts what it mounted, in reverse order.");
 }
 
 int main(int argc, char **argv)
@@ -49,6 +61,7 @@ int main(int argc, char **argv)
     d.ctx = g_st;
     d.sock_mode = 0666;
     d.started = started;
+    d.stopping = stopping;
     rc = aipc_daemon_run(&d, ipc);
     storage_free(g_st);
     return rc;

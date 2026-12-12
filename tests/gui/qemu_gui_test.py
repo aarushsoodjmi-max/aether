@@ -5,11 +5,17 @@ Exit 77 = skipped (no QEMU / kernel / image). Screenshots are written to build/g
 import os, re, socket, subprocess, sys, tempfile, threading, time
 
 P = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-KERNEL = os.environ.get("KERNEL", f"{P}/build/kernel/bzImage"); INITRD = f"{P}/build/aether-gui-initramfs.cpio.gz"
+INITRD = f"{P}/build/aether-gui-initramfs.cpio.gz"
+# Kernel selection is shared with every shell test: own kernel by default, KERNEL_FLAVOR=standin / KERNEL=... to override.
+_kp = subprocess.run([f"{P}/tools/kernel-path.sh", "--require"], capture_output=True, text=True)
+if _kp.returncode != 0:
+    print("SKIP: " + (_kp.stderr.strip() or "no kernel")); sys.exit(77)
+KERNEL = _kp.stdout.strip()
+print("kernel:", subprocess.run([f"{P}/tools/kernel-path.sh", "--describe"], capture_output=True, text=True).stdout.strip())
 SHOTS = f"{P}/build/gui-shots"
 qemu = subprocess.run(["sh", "-c", "command -v qemu-system-x86_64"], capture_output=True, text=True).stdout.strip()
-if not qemu or not os.path.exists(KERNEL) or not os.path.exists(INITRD):
-    print("SKIP: need qemu-system-x86_64, a kernel and build/aether-gui-initramfs.cpio.gz"); sys.exit(77)
+if not qemu or not os.path.exists(INITRD):
+    print("SKIP: need qemu-system-x86_64 and build/aether-gui-initramfs.cpio.gz"); sys.exit(77)
 os.makedirs(SHOTS, exist_ok=True)
 msock = tempfile.mktemp(prefix="aether-mon-", suffix=".sock")
 proc = subprocess.Popen([qemu, "-m", "512", "-vga", "std", "-display", "none", "-serial", "stdio", "-no-reboot",

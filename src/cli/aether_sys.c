@@ -131,6 +131,9 @@ static AipcCode local_call(const Mod *m, const char *root, const char *method, c
 static char g_out[AIPC_REPLY_MAX];
 
 /* One call through the right transport. Prints data lines on success, the error otherwise. */
+/* Client-side wait for one call. 0 = the aipc default (5 s); fsck, mkfs and partitioning can legitimately take minutes. */
+static int g_call_timeout_ms;
+
 static int do_call(const Mod *m, const char *root, const char *method, const char *const *args, int nargs)
 {
     AipcResult res;
@@ -146,7 +149,7 @@ static int do_call(const Mod *m, const char *root, const char *method, const cha
             fprintf(stderr, "aether: bad IPC directory\n");
             return EX_FAIL;
         }
-        c = aipc_call(path, method, args, nargs, 0, g_out, sizeof(g_out), &res);
+        c = aipc_call(path, method, args, nargs, g_call_timeout_ms, g_out, sizeof(g_out), &res);
         if (c == AIPC_E_UNAVAILABLE && meth && meth->acl == AIPC_ACL_ANY) {
             fprintf(stderr, "aether: note: %s is not running; reading directly\n", m->name);
             c = local_call(m, "", method, args, nargs, g_out, sizeof(g_out), &res);
@@ -322,11 +325,54 @@ static int cmd_network(const char *root, int argc, char **argv)
     return usage_err(U);
 }
 
+/* fsck / partition / mkfs: translate --flags into the key=value tokens of the IPC methods. `positional` leading arguments
+ * are passed through unchanged (the device or target). Partitioning and formatting are DRY RUNS unless --execute AND
+ * --confirm DEVICE are both given; the daemon enforces that, the CLI only forwards. */
+static int stor_long(const char *root, const char *method, int argc, char **argv, int kind)
+{
+    static char bufs[8][300];
+    const char *args[AIPC_MAX_ARGS];
+    int n = 0, nb = 0, rc;
+    int positional = kind == 2 ? 2 : 1;
+
+    for (int i = 0; i < argc; i++) {
+        const char *a = argv[i], *key = NULL;
+        int want_val = 0;
+
+        if (i < positional) { if (n >= AIPC_MAX_ARGS) return usage_err("too many arguments"); args[n++] = a; continue; }
+        if (strcmp(a, "--execute") == 0) key = "execute";
+        else if (strcmp(a, "--wipe-existing") == 0) key = "wipe-existing";
+        else if (strcmp(a, "--force") == 0 && kind == 0) key = "force";
+        else if (strcmp(a, "--no-repair") == 0 && kind == 0) key = "no-repair";
+        else if (strcmp(a, "--confirm") == 0 && kind != 0) { key = "confirm="; want_val = 1; }
+        else if (strcmp(a, "--timeout") == 0 && kind == 0) { key = "timeout="; want_val = 1; }
+        else if (strcmp(a, "--esp") == 0 && kind == 1) { key = "esp="; want_val = 1; }
+        else if (strcmp(a, "--swap") == 0 && kind == 1) { key = "swap="; want_val = 1; }
+        else if (strcmp(a, "--label") == 0 && kind == 2) { key = "label="; want_val = 1; }
+        else { fprintf(stderr, "aether: storage %s: unknown option '%s'\n", method, a); return EX_USAGE; }
+        if (n >= AIPC_MAX_ARGS || nb >= 8) return usage_err("too many arguments");
+        if (want_val) {
+            if (i + 1 >= argc) { fprintf(stderr, "aether: storage %s: %s needs a value\n", method, a); return EX_USAGE; }
+            if (snprintf(bufs[nb], sizeof(bufs[nb]), "%s%s", key, argv[++i]) >= (int)sizeof(bufs[nb])) return usage_err("value too long");
+            args[n++] = bufs[nb++];
+        } else {
+            args[n++] = key;
+        }
+    }
+    g_call_timeout_ms = 900000;
+    rc = do_call(&M_STOR, root, method, args, n);
+    g_call_timeout_ms = 0;
+    return rc;
+}
+
 static int cmd_storage(const char *root, int argc, char **argv)
 {
     const char *sub = argc > 0 ? argv[0] : "";
     static const char *U = "aether storage devices | filesystems | mounts [--all] | status | defs | check | "
-                           "define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME | umount NAME";
+                           "define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME|/TARGET | umount NAME|/TARGET | \n"
+                           "fstab | degraded | mount-all | umount-all | fsck NAME|/TARGET|/dev/X [--force] [--no-repair] [--timeout SEC] | \n"
+                           "partition DEVICE [--esp SIZE] [--swap SIZE] [--execute --confirm DEVICE] [--wipe-existing] | \n"
+                           "mkfs ext4|esp|swap DEVICE [--label NAME] [--execute --confirm DEVICE] [--wipe-existing]";
 
     if (strcmp(sub, "devices") == 0 && argc == 1)
         return do_call(&M_STOR, root, "devices", NULL, 0);
@@ -353,6 +399,24 @@ static int cmd_storage(const char *root, int argc, char **argv)
         return call_with(&M_STOR, root, "mount", NULL, 1, argv + 1, NULL);
     if (strcmp(sub, "umount") == 0 && argc == 2)
         return call_with(&M_STOR, root, "umount", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "fstab") == 0 && argc == 1)
+        return do_call(&M_STOR, root, "fstab", NULL, 0);
+    if (strcmp(sub, "degraded") == 0 && argc == 1)
+        return do_call(&M_STOR, root, "degraded", NULL, 0);
+    if ((strcmp(sub, "mount-all") == 0 || strcmp(sub, "umount-all") == 0) && argc == 1) {
+        int rc;
+
+        g_call_timeout_ms = 900000;
+        rc = do_call(&M_STOR, root, sub, NULL, 0);
+        g_call_timeout_ms = 0;
+        return rc;
+    }
+    if (strcmp(sub, "fsck") == 0 && argc >= 2)
+        return stor_long(root, "fsck", argc - 1, argv + 1, 0);
+    if (strcmp(sub, "partition") == 0 && argc >= 2)
+        return stor_long(root, "partition", argc - 1, argv + 1, 1);
+    if (strcmp(sub, "mkfs") == 0 && argc >= 3)
+        return stor_long(root, "mkfs", argc - 1, argv + 1, 2);
     return usage_err(U);
 }
 
@@ -608,8 +672,11 @@ void aether_sys_usage(FILE *o)
         "  session list | status [ID] | open USER graphical|console|service [pid=N] | close ID\n"
         "  network status | interfaces | show IFACE | events [N] | diagnose | profiles\n"
         "          profile show IFACE | profile set IFACE KEY=VALUE... | profile remove IFACE | probe ADDR PORT\n"
-        "  storage devices | filesystems | mounts [--all] | status | defs | check\n"
-        "          define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME | umount NAME\n"
+        "  storage devices | filesystems | mounts [--all] | status | defs | check | fstab | degraded\n"
+        "          define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME|/TARGET | umount NAME|/TARGET\n"
+        "          mount-all | umount-all | fsck NAME|/TARGET|/dev/X [--force] [--no-repair] [--timeout SEC]\n"
+        "          partition DEVICE [--esp SIZE] [--swap SIZE] [--execute --confirm DEVICE] [--wipe-existing]   (dry run by default)\n"
+        "          mkfs ext4|esp|swap DEVICE [--label NAME] [--execute --confirm DEVICE] [--wipe-existing]     (dry run by default)\n"
         "  service available | register NAME | unregister NAME | check | sync\n"
         "  ipc list | ping SERVICE | methods SERVICE\n");
 }

@@ -10,7 +10,9 @@ Pointer modes
   ps2      relative PS/2 mouse (QEMU default)           guest needs psmouse
   usb      absolute `usb-tablet` on the UHCI/XHCI bus    guest needs usbhid
   virtio   absolute `virtio-tablet-pci`                  guest needs virtio_input
-Environment: KERNEL, INITRD (default build/aether-gui-initramfs.cpio.gz), QEMU (default: qemu-system-x86_64 on PATH).
+Environment: INITRD (default build/aether-gui-initramfs.cpio.gz), QEMU (default: qemu-system-x86_64 on PATH).
+Kernel (Phase 1, P1.1): Aether's own kernel (the output of `make kernel`) by default; KERNEL_FLAVOR=standin selects the Ubuntu stand-in,
+KERNEL=/path an explicit one. The decision is made by tools/kernel-path.sh, shared with every shell test.
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
@@ -30,13 +32,23 @@ class Skip(Exception):
     pass
 
 
+def resolve_kernel():
+    """Return (path, description) from tools/kernel-path.sh; raise Skip with its message when the file is missing."""
+    tool = f"{P}/tools/kernel-path.sh"
+    r = subprocess.run([tool, "--require"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Skip((r.stderr or "no kernel").strip())
+    d = subprocess.run([tool, "--describe"], capture_output=True, text=True).stdout.strip()
+    return r.stdout.strip(), d
+
+
 class Session:
     def __init__(self, pointer="ps2", mem=512, vga="std", initrd=None, extra_args=None, cmdline_extra="", shots=None):
-        self.kernel = os.environ.get("KERNEL", f"{P}/build/kernel/bzImage")
+        self.kernel, self.kernel_desc = resolve_kernel()
         self.initrd = initrd or os.environ.get("INITRD", f"{P}/build/aether-gui-initramfs.cpio.gz")
         self.qemu = find_qemu()
-        if not self.qemu or not os.path.exists(self.kernel) or not os.path.exists(self.initrd):
-            raise Skip("need qemu-system-x86_64, a kernel and the GUI initramfs")
+        if not self.qemu or not os.path.exists(self.initrd):
+            raise Skip("need qemu-system-x86_64 and the GUI initramfs")
         self.pointer = pointer
         self.shots = shots or f"{P}/build/gui-shots"
         os.makedirs(self.shots, exist_ok=True)

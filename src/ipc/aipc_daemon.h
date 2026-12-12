@@ -19,6 +19,7 @@ typedef struct {
     int                tick_ms;     /* >0: call tick() at least this often */
     void             (*tick)(void *ctx);   /* called after every wake-up (a request or tick_ms): throttle it yourself */
     void             (*started)(void *ctx);   /* once, after the socket is listening (optional) */
+    void             (*stopping)(void *ctx);  /* once, when the loop ends on SIGTERM/SIGINT, before the socket goes away (optional) */
 } AipcDaemon;
 
 /* ipc_dir NULL => $AETHER_IPC_DIR or /run/aether/ipc. Returns the process exit status

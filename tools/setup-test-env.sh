@@ -2,7 +2,9 @@
 # Provision the QEMU test environment INSIDE the project (build/hosttools); the host system is never modified.
 #  - qemu-system-x86_64 (+ shim wrapper), zstd, kmod: .debs listed in config/test-env.lock, fetched through
 #    tools/lib/fetch.sh (download cache dl/ -> AETHER_MIRROR -> upstream), SHA-512 verified, extracted with dpkg -x
-#  - the pinned Ubuntu kernel image -> build/kernel/bzImage (TEMPORARY foundation; see docs/kernel.md)
+#  - the pinned Ubuntu kernel image -> build/kernel/standin/bzImage (TEMPORARY stand-in; see docs/kernel.md). It is NOT the
+#    default guest kernel: Aether's own kernel (`make kernel` -> build/kernel/bzImage) is, and this script never touches it.
+#    Select the stand-in explicitly with KERNEL_FLAVOR=standin (tools/kernel-path.sh).
 #  - its matching modules -> staged GUI modules in build/gui-modules via tools/stage-gui-modules.sh
 # Everything is PINNED (Phase 0): the result no longer drifts with the Ubuntu archive. To move to newer versions use
 # tools/resolve-test-env-lock.sh (deliberate, reviewed). Offline: AETHER_OFFLINE=1 with a populated dl/ or AETHER_MIRROR.
@@ -54,11 +56,12 @@ for _d in "$H/root" "$H/kernel" "$H/modules" "$H/debs" "$H/bin"; do _ate_rm "$_d
 if [[ -d "$H" ]] && ! test -w "$H"; then _ate_rm "$H"; fi
 _ate_rm "$P/build/gui-modules"
 if [[ -d "$P/build/gui-modules" ]] && ! test -w "$P/build/gui-modules"; then _ate_rm "$P/build/gui-modules"; fi
-if [[ -d "$P/build/kernel" ]] && ! test -w "$P/build/kernel"; then _ate_rm "$P/build/kernel"; fi
-mkdir -p "$H/root" "$H/debs" "$H/bin" "$H/kernel" "$H/modules" "$P/build/kernel"
-# The kernel image is a generated file in an existing build dir; recover it if a prior sudo run owned it.
-if [[ -e "$P/build/kernel/bzImage" ]] && ! rm -f -- "$P/build/kernel/bzImage" 2>/dev/null; then
-    _ate_rm "$P/build/kernel/bzImage"
+# Only the stand-in directory is ours to recover/replace; build/kernel/bzImage (the own kernel) is never touched here.
+if [[ -d "$P/build/kernel/standin" ]] && ! test -w "$P/build/kernel/standin"; then _ate_rm "$P/build/kernel/standin"; fi
+mkdir -p "$H/root" "$H/debs" "$H/bin" "$H/kernel" "$H/modules" "$P/build/kernel/standin"
+# The stand-in image is a generated file; recover it if a prior sudo run owned it.
+if [[ -e "$P/build/kernel/standin/bzImage" ]] && ! rm -f -- "$P/build/kernel/standin/bzImage" 2>/dev/null; then
+    _ate_rm "$P/build/kernel/standin/bzImage"
 fi
 KV=""
 while IFS=$'\t' read -r kind name ver algo hash size file urls; do
@@ -73,7 +76,8 @@ while IFS=$'\t' read -r kind name ver algo hash size file urls; do
     esac
 done < <(ap_pins test-env)
 [[ -n "$KV" ]] || { echo "config/test-env.lock has no linux-image-unsigned-* entry" >&2; exit 1; }
-install -m 0644 "$H/kernel/boot/vmlinuz-$KV" "$P/build/kernel/bzImage"
+install -m 0644 "$H/kernel/boot/vmlinuz-$KV" "$P/build/kernel/standin/bzImage"
+echo "$KV" > "$P/build/kernel/standin/version"
 LIBS="$H/root/usr/lib/x86_64-linux-gnu"
 LIBS2="$H/root/lib/x86_64-linux-gnu"
 INTERP="$LIBS/ld-linux-x86-64.so.2"
@@ -101,5 +105,5 @@ EOW
 chmod +x "$H/bin/zstd"
 echo "== staging GUI kernel modules"
 MODDIR="$H/modules/lib/modules/$KV" ZSTD="$H/bin/zstd" "$P/tools/stage-gui-modules.sh" >/dev/null
-echo "kernel: $P/build/kernel/bzImage ($KV)"; "$H/bin/qemu-system-x86_64" --version | head -1
+echo "stand-in kernel: $P/build/kernel/standin/bzImage ($KV); select it with KERNEL_FLAVOR=standin"; "$H/bin/qemu-system-x86_64" --version | head -1
 echo "done. Run: export PATH=\"$H/bin:\$PATH\""
