@@ -1,5 +1,7 @@
 #!/bin/sh
 # Starts ASS. First removes registrations of package services whose package is gone
 # (`aether service sync`, docs/package-services.md); a failure there never blocks boot.
+# Persistent state (P1.8): directories, first-boot defaults (never overwriting), clean-shutdown record, log rotation.
+/bin/aether state init || echo "Aether: aether state init failed (continuing)" >&2
 /bin/aether service sync >/dev/null 2>&1 || true
 exec /bin/aether-svcd "$@"

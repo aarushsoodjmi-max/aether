@@ -26,6 +26,10 @@ Global options go **before** the command. `--root DIR` operates on an offline tr
 | `system audit` | read-only permission audit (v0.3); exit 1 on findings. See `security.md` |
 | `user ...` `group ...` `session ...` | identity and sessions via `sessiond` (v0.3, `users-sessions.md`) |
 | `network ...` | observation and profiles via `netd` (v0.3, `networking.md`) |
+| `boot ...` | bootloader entries, cmdline, default, install (`boot.md`) |
+| `install TARGET ...` | install Aether to an image or disk, dry run by default (`install.md`) |
+| `state init|status|rotate-logs` | persistent state (`install.md`) |
+| `swap ...` | swap and zram (`swap.md`) |
 | `storage ...` | devices, mounts and definitions via `stored` (v0.3, `storage.md`) |
 | `service available\|register\|unregister\|check\|sync` | package-provided services (v0.3, `package-services.md`) |
 | `ipc list\|ping\|methods` | inspect aipc services |

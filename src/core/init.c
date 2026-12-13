@@ -213,6 +213,8 @@ static void mount_fstab(void)
             continue;
         /* SOURCE TARGET TYPE [OPTIONS [DUMP [PASS]]]: the standard six fields; DUMP and PASS are aether-stored's business. */
         int n = sscanf(p, "%127s %255s %31s %127s %7s %7s %7s", src, target, type, opts, dump, pass, extra);
+        if (n >= 3 && strcmp(type, "swap") == 0)
+            continue;                /* swap is `aether swap`'s (target "none"), never mounted */
         if (n < 3 || n > 6 || target[0] != '/' || strstr(target, "..")) {
             fprintf(stderr, "Aether: fstab line %d invalid; skipped\n", ln);
             continue;
@@ -313,6 +315,15 @@ static void shutdown_system(AetherService *services, int count, int action)
      * boot does not start with a journal replay / forced fsck. It fails with EBUSY while any file on it is open for writing,
      * and init's own boot log is one, so close that first (every other process is already gone). On an initramfs root the
      * remount fails harmlessly. */
+    {   /* `aether state init` reads this at the next boot: present = the last shutdown reached this point (docs/boot.md) */
+        int cfd = open("/var/lib/aether/state/clean-shutdown", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+
+        if (cfd >= 0) {
+            if (write(cfd, "clean\n", 6) == 6)
+                (void)fsync(cfd);
+            close(cfd);
+        }
+    }
     alog_close(&blog);
     if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY, NULL) == 0)
         printf("Aether: root filesystem remounted read-only\n");

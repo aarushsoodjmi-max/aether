@@ -6,7 +6,7 @@
 #   tools/ci.sh build         make all under -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
 #   tools/ci.sh unit          make unit  +  make unit-san (ASan+UBSan, undefined behaviour fatal)
 #   tools/ci.sh integration   make integration pm-test (BusyBox from the pinned tarball)
-#   tools/ci.sh qemu          provision the pinned QEMU env, then the QEMU boot/init/ASS/core/disk/storage suites (on the stand-in
+#   tools/ci.sh qemu          provision the pinned QEMU env, then the QEMU boot/init/ASS/core/disk/storage/install suites (on the stand-in
 #                             kernel unless an own kernel is built; stated in the log, never silent)
 #   tools/ci.sh kernel        make kernel (own kernel, pinned source), then boot/disk/storage suites on it; slow, run on a build host
 #   tools/ci.sh compat        glibc-compat chroot + QEMU suites (needs the pinned glibc runtime)
@@ -51,7 +51,7 @@ job_lint() {
 }
 job_build()       { make -j"$(nproc)" all; }
 job_unit()        { make unit && make unit-san; }
-job_integration() { make -j"$(nproc)" all busybox >/dev/null && make integration pm-test; }
+job_integration() { make -j"$(nproc)" all busybox >/dev/null && make grub >/dev/null && make integration pm-test; }   # grub: integration-boot/install need the pinned GRUB build
 job_qemu() {
     tools/setup-test-env.sh >/dev/null || return 1
     # CI provisions the Ubuntu stand-in, not an own kernel (make kernel takes far too long here): say so explicitly. A machine that has
@@ -60,9 +60,9 @@ job_qemu() {
         echo "ci: no own kernel built; running the QEMU suite on the pinned stand-in (KERNEL_FLAVOR=standin)"
         export KERNEL_FLAVOR=standin
     fi
-    make storage-tools qemu-test qemu-init-test qemu-ass-test qemu-core-test qemu-disk-test qemu-storage-test
+    make storage-tools qemu-test qemu-init-test qemu-ass-test qemu-core-test qemu-disk-test qemu-storage-test qemu-install-test
 }
-job_kernel() { make kernel && KERNEL_FLAVOR=own make qemu-test qemu-disk-test qemu-storage-test; }
+job_kernel() { make kernel && KERNEL_FLAVOR=own make qemu-test qemu-disk-test qemu-storage-test qemu-install-test; }
 job_compat()  { make compat-chroot-test compat-qemu-test; }
 job_gui()     { make gui-headless-test; }
 job_repro()   { tools/repro-check.sh; }

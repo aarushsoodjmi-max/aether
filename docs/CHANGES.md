@@ -3,6 +3,19 @@
 > Counts quoted in the older sections below are snapshots from when each section was written. `docs/STATUS.md` is the single
 > authority on current test totals and evidence levels.
 
+## Phase 1, Part 3 - bootloader, recovery, install, persistent state, swap/zram (P1.5-P1.9)
+**Written without running any test suite**; see `STATUS.md` ("Phase 1, Part 3") for what was and was not checked. Detail: `boot.md`, `install.md`, `swap.md`.
+
+| Task | Change |
+|---|---|
+| P1.5 | `src/boot/*`, `aether boot ...`; `tools/build-grub.sh` / `make grub` build pinned GRUB 2.12 (i386-pc + x86_64-efi) from source; `bootloader.conf` rendered deterministically to `grub.cfg` (atomic write, `.bak`, validation before replace); `grub-install` with `--removable --no-nvram` for UEFI; post-install checks |
+| P1.6 | entries `aether`, `aether-previous` (N-1 kernel retention + GC), `aether-rescue` (`aether.target=rescue`), `aether-readonly` (`rootflags=ro`); default entry rendered into grub.cfg so tests select entries offline; GRUB `fallback` to the previous kernel |
+| P1.7 | `src/install/*`, `aether install`: GPT (bios_grub, ESP, swap, root, optional /home), dry run default, `--execute --confirm`, storage gates reused, UUID fstab and `root=UUID=`, independent verification (`sfdisk -d`, `blkid`, `dumpe2fs`); `storage partition` gained `bios-grub` and `home=SIZE` words |
+| P1.8 | `src/state/*`, `aether state init|status|rotate-logs`; first-boot defaults without clobbering; init writes a clean-shutdown marker before the read-only remount; `build-rootfs.sh` ships defaults under `/usr/share/aether/defaults` |
+| P1.9 | `src/storage/swap.c`, `swap.service`, `config/zram.conf`; swap fstab lines are unmanaged by stored and skipped by init; fragment +`ZRAM ZSMALLOC ZRAM_BACKEND_LZO CRYPTO_LZO EFI EFI_STUB` (70 options); `check-kernel-config.sh --expect-count` |
+
+Tests written (not run): `test_boot.c`, `test_install.c`, `test_swap.c`, `test_state.c`, `integration-boot.sh`, `integration-install.sh`, `integration-swap-state.sh`, `qemu-install-test.sh` (+ `tools/run-qemu-disk.sh`), extra checks in `test_kernel_config.sh`. CI: `integration` builds GRUB; `qemu` and `kernel` jobs run `qemu-install-test`. Pins added: `grub2_2.12.orig.tar.xz`, OVMF (test-env lock).
+
 ## Phase 1, Part 2 - own-kernel default, real storage management, partition/format wrappers (P1.1, P1.3, P1.4)
 Counts and evidence levels: `STATUS.md` ("Phase 1, Part 2"). Detail: `storage.md`, `kernel.md`.
 

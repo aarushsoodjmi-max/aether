@@ -1,0 +1,12 @@
+# Aether Phase 1 (P1.9): swap partitions from /etc/aether/fstab and zram from /etc/aether/zram.conf.
+# Starts after aether-stored (devices known), swapon at start; SIGTERM disables zram and swap before filesystems are unmounted.
+NAME=swap
+DESCRIPTION=Swap partitions and zram (aether swap serve)
+TYPE=simple
+EXEC=/bin/aether
+ARG=swap
+ARG=serve
+REQUIRES=stored
+RESTART=never
+STOP_TIMEOUT_MS=30000
+WANTED_BY=multi-user

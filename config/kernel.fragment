@@ -80,3 +80,14 @@ CONFIG_USB_EHCI_PCI=y
 CONFIG_USB_UHCI_HCD=y
 CONFIG_USB_OHCI_HCD=y
 CONFIG_VIRTIO_INPUT=y
+
+# --- swap and EFI boot (Phase 1, P1.9 / P1.5) -------------------------------------------------------------------------
+# zram: compressed RAM swap (aether swap, docs/swap.md); built in so no module is needed. lzo-rle is the default algorithm.
+CONFIG_ZRAM=y
+CONFIG_ZSMALLOC=y
+CONFIG_ZRAM_BACKEND_LZO=y
+CONFIG_CRYPTO_LZO=y
+# UEFI: the kernel as an EFI application, started by GRUB (x86_64-efi) on firmware that boots from the ESP. EFI_HANDOVER_PROTOCOL is
+# deliberately not listed (it may not exist in the pinned 7.2.10 tree); docs/boot.md says what that means for GRUB 2.12's `linux` command.
+CONFIG_EFI=y
+CONFIG_EFI_STUB=y

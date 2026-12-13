@@ -59,6 +59,10 @@ compat-runtime pins and all build-dep and test-env pins were still served. Conse
 * `tools/check-pins.sh` (`make check-pins`, CI `lint`): pins well formed; `sources.sha256` and `source-urls.lock` list the same files; **no script fetches or installs software except through `tools/lib/fetch.sh`** (explicit allowlist); no archives/fetched sources tracked in git; no unexpected file in the repository root (this is what catches stray files such as the removed `qemu-0.0.0a1-py3-none-any.whl`).
 * `tests/test_fetch.sh` (36 checks, hermetic): cache, mirror (directory, `file://`, http), offline mode, tampered/short/wrong files, unsafe names, populate/verify/import.
 
+## Phase 1, Part 3 pins
+* **GRUB 2.12** (`grub2_2.12.orig.tar.xz`, Ubuntu `grub2` source): SHA-256 in `checksums/sources.sha256` was computed from the file downloaded from `archive.ubuntu.com` and matches the archive's index; URLs in `config/source-urls.lock`. `make grub` builds it (host: gcc make bison flex python3 **gawk**). Upstream GPG signatures were not checked.
+* **OVMF** `2024.02-2ubuntu0.10` in `config/test-env.lock` (sha512 from the archive index, 5188306 bytes), resolved by `tools/resolve-test-env-lock.sh`; used only by the UEFI QEMU test. Ubuntu purges old versions, see the glibc note above.
+
 ## What was not verifiable here
 * `config/source-urls.lock` URLs for BusyBox and the kernel follow the projects' published layouts, but `busybox.net` and `kernel.org` were **not reachable from the development sandbox**. The BusyBox tarball was verified (SHA-256 `ba7e…` as already pinned) against the copy that had been committed; the kernel archive (`linux-7.2.10.tar.xz`) could not be fetched at all, so **`make kernel` from the pinned tarball has not been run**. Populate the mirror once on the laptop (`make mirror`) and the pin is checked there.
 * The glibc 8.9 debs (above).

@@ -22,7 +22,7 @@ apt-get update >/dev/null
 K="$(apt-cache search '^linux-image-unsigned-.*-generic$' | awk '{print $1}' | sort -V | tail -1)"; KV="${K#linux-image-unsigned-}"
 # Resolve the QEMU runtime closure only. The kernel image/modules are pinned test inputs, not QEMU runtime deps,
 # so they are downloaded separately below (their own package dependencies would bloat the closure).
-apt-get install -y --download-only --no-install-recommends qemu-system-x86 zstd kmod >/dev/null
+apt-get install -y --download-only --no-install-recommends qemu-system-x86 zstd kmod ovmf >/dev/null
 ( cd "$A/cache/archives" && apt-get download "$K" "linux-modules-$KV" >/dev/null )
 echo "# resolved $(date -u +%Y-%m-%dT%H:%M:%SZ) from archive.ubuntu.com noble (isolated dpkg status)"
 for d in "$A"/cache/archives/*.deb; do

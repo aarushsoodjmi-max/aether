@@ -138,6 +138,7 @@ typedef struct {
 #define STORAGE_GUID_ESP   "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 #define STORAGE_GUID_SWAP  "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"
 #define STORAGE_GUID_LINUX "0fc63daf-8483-4772-8e79-3d69d8477de4"
+#define STORAGE_GUID_BIOSGRUB "21686148-6449-6e6f-744e-656564454649"
 
 /* Read and verify the primary GPT of a device node or image file (512-byte sectors). 0 = a valid GPT was read into
  * *g; 1 = no GPT signature; -1 = unreadable (err). A signature with a failing CRC is reported as -1 (damaged). */

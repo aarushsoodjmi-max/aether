@@ -50,6 +50,17 @@ chk "fragment: no duplicate options" bash -c "[ -z \"\$(grep -E '^CONFIG_' '$F' 
 # the verifier agrees that a .config built from the fragment itself is honoured
 cp "$F" "$T/self"; "$V" "$F" "$T/self" >/dev/null; chk "fragment: verifier accepts a .config made of the fragment" test $? -eq 0
 
+# --- exact-count guard (P1.9: the fragment grew from 64 to 70 options) ---------------------------------------------
+out="$("$V" --expect-count 4 "$T/frag" "$T/good")"; rc=$?
+chk "verifier: --expect-count matching the fragment -> exit 0" test $rc -eq 0
+out="$("$V" --expect-count 5 "$T/frag" "$T/good")"; rc=$?
+chk "verifier: --expect-count differing from the fragment -> exit 1 and says COUNT" bash -c "test $rc -eq 1 && grep -q 'COUNT the fragment has 4 options, expected 5' <<<'$out'"
+"$V" --expect-count x "$T/frag" "$T/good" >/dev/null 2>&1; rc=$?
+chk "verifier: --expect-count with a non-number -> exit 2" test $rc -eq 2
+chk "fragment: exactly 70 option lines (64 before P1.9 + 6 for zram and EFI)" test "$(grep -c '^CONFIG_' "$F")" -eq 70
+chk "fragment: zram and its compressor are built in" bash -c "grep -qx 'CONFIG_ZRAM=y' '$F' && grep -qx 'CONFIG_ZSMALLOC=y' '$F' && grep -qx 'CONFIG_ZRAM_BACKEND_LZO=y' '$F' && grep -qx 'CONFIG_CRYPTO_LZO=y' '$F'"
+chk "fragment: EFI and EFI_STUB are built in" bash -c "grep -qx 'CONFIG_EFI=y' '$F' && grep -qx 'CONFIG_EFI_STUB=y' '$F'"
+chk "fragment: no duplicate symbols" test -z "$(grep -oE '^CONFIG_[A-Z0-9_]+' "$F" | sort | uniq -d)"
 # --- names against the stand-in's real config (optional) -------------------------------------------------------
 SC="$(ls "$P"/build/hosttools/modules/boot/config-* 2>/dev/null | head -1)"
 if [[ -n "$SC" ]]; then

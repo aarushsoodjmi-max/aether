@@ -33,7 +33,7 @@ BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/hear
 .PHONY: all test unit unit-san ass-unit integration busybox storage-tools rootfs initramfs kernel qemu \
         deps deps-status mirror mirror-verify check-pins check-wiring repro-check lint \
         qemu-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
-        compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test qemu-storage-test kernel-check clean distclean
+        compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test qemu-storage-test qemu-install-test grub kernel-check clean distclean
 all: $(BINS)
 
 $(B) $(T):
@@ -99,9 +99,18 @@ $(B)/aether-netd: src/netmgr/netd.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(B)
 $(B)/aether-stored: src/storage/stored.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/storage/stored.c $(STORSRC) $(IPCSRC)
 
+# Phase 1 persistent system: bootloader (P1.5/P1.6), installer (P1.7), swap + zram (P1.9), persistent state (P1.8).
+BOOTSRC  := src/boot/boot_util.c src/boot/boot_conf.c src/boot/boot_render.c src/boot/boot_files.c src/boot/boot_grub.c src/boot/boot_cli.c
+BOOTHDR  := src/boot/boot.h
+INSTSRC  := src/install/install_plan.c src/install/install_exec.c src/install/install_cli.c
+INSTHDR  := src/install/install.h src/install/storage_priv_bridge.h
+SWAPSRC  := src/storage/swap.c
+STATESRC := src/state/state.c src/core/alog.c
+P1HDR    := $(BOOTHDR) $(INSTHDR) src/storage/swap.h src/state/state.h src/core/alog.h
+P1SRC    := $(BOOTSRC) $(INSTSRC) $(SWAPSRC) $(STATESRC)
 CLISRC  := src/cli/aether.c src/cli/aether_sys.c src/hw/hw.c src/core/config.c src/core/config_edit.c src/core/service.c src/core/service_order.c $(ASSLIB) \
-           $(USERSRC) $(NETSRC) $(STORSRC) $(REGSRC) $(IPCSRC)
-$(B)/aether: $(CLISRC) src/cli/aether_sys.h src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h $(SYSHDR) | $(B)
+           $(USERSRC) $(NETSRC) $(STORSRC) $(REGSRC) $(IPCSRC) $(P1SRC)
+$(B)/aether: $(CLISRC) src/cli/aether_sys.h src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h $(SYSHDR) $(P1HDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw -o $@ $(CLISRC)
 
 $(B)/mkinitramfs: tools/mkinitramfs.c | $(B)
@@ -231,7 +240,18 @@ $(T)/test_svcreg: tests/test_svcreg.c $(REGSRC) $(IPCSRC) src/svc/ass_util.c src
 $(T)/test_storage_p1: tests/test_storage_p1.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Werror -Wno-unused-result -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ tests/test_storage_p1.c $(STORSRC) $(IPCSRC)
 
-NEWTEST := $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg
+# Phase 1 (P1.5-P1.9) unit tests. Run from the repository root: they read tests/golden/. All ASan+UBSan, -Werror.
+P1FLAGS := -std=gnu11 -O1 -g $(WARN) -Werror -Wno-unused-result -fsanitize=address,undefined -fno-sanitize-recover=undefined
+$(T)/test_boot: tests/test_boot.c $(BOOTSRC) $(BOOTHDR) $(STORSRC) $(IPCSRC) src/pkg/sha256.c $(SYSHDR) | $(T)
+	$(CC) $(P1FLAGS) -o $@ tests/test_boot.c $(BOOTSRC) $(STORSRC) $(IPCSRC) src/pkg/sha256.c
+$(T)/test_install: tests/test_install.c $(INSTSRC) $(INSTHDR) $(BOOTSRC) $(BOOTHDR) $(STORSRC) $(IPCSRC) src/pkg/sha256.c $(SYSHDR) | $(T)
+	$(CC) $(P1FLAGS) -o $@ tests/test_install.c $(INSTSRC) $(BOOTSRC) $(STORSRC) $(IPCSRC) src/pkg/sha256.c
+$(T)/test_swap: tests/test_swap.c $(SWAPSRC) src/storage/swap.h $(STORSRC) $(IPCSRC) $(SYSHDR) | $(T)
+	$(CC) $(P1FLAGS) -o $@ tests/test_swap.c $(SWAPSRC) $(STORSRC) $(IPCSRC)
+$(T)/test_state: tests/test_state.c $(STATESRC) src/state/state.h $(C)/config.c src/ipc/aperm.c | $(T)
+	$(CC) $(P1FLAGS) -o $@ tests/test_state.c $(STATESRC) $(C)/config.c src/ipc/aperm.c
+
+NEWTEST := $(T)/test_boot $(T)/test_install $(T)/test_swap $(T)/test_state $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg
 unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
 	$(T)/test_alog
 	$(T)/test_bootstate
@@ -242,6 +262,10 @@ unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config
 	$(T)/test_netmgr
 	$(T)/test_storage
 	$(T)/test_storage_p1
+	$(T)/test_boot
+	$(T)/test_install
+	$(T)/test_swap
+	$(T)/test_state
 	$(T)/test_svcreg
 	$(T)/test_ass_def
 	$(T)/test_ass_graph
@@ -286,6 +310,9 @@ integration: all $(B)/busybox $(T)/aether-init-test $(T)/aether-init-test-mounts
 	bash tests/integration-core.sh
 	bash tests/integration-sys.sh
 	bash tests/integration-storage.sh
+	bash tests/integration-boot.sh
+	bash tests/integration-install.sh
+	bash tests/integration-swap-state.sh
 	bash tests/integration-daemons.sh
 
 test: unit integration pm-test
@@ -337,6 +364,15 @@ qemu-disk-test: initramfs disk-image
 # P1.3/P1.4 on a real kernel (own kernel by default; KERNEL_FLAVOR=standin for the Ubuntu stand-in). Needs `make storage-tools`.
 qemu-storage-test: all storage-tools
 	tests/qemu-storage-test.sh
+
+# Phase 1 (P1.5-P1.7): pinned upstream GRUB built from source into build/grub/prefix (needs gcc make bison flex python3 gawk).
+grub:
+	tools/build-grub.sh
+
+# Installs onto an image and boots it under QEMU (BIOS, UEFI, recovery, fallback, read-only root, persistence). Needs root + loop devices;
+# skips (exit 77) with a clear message otherwise.
+qemu-install-test: all grub disk-rootfs
+	tests/qemu-install-test.sh
 
 # P1.1: which kernel would the QEMU tests boot, and does config/kernel.fragment satisfy a given .config? (make kernel-check CONFIG=path)
 kernel-check:

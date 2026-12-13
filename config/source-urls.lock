@@ -13,3 +13,7 @@ linux-7.2.10.tar.xz https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.10.ta
 e2fsprogs_1.47.0.orig.tar.gz http://archive.ubuntu.com/ubuntu/pool/main/e/e2fsprogs/e2fsprogs_1.47.0.orig.tar.gz https://mirrors.kernel.org/ubuntu/pool/main/e/e2fsprogs/e2fsprogs_1.47.0.orig.tar.gz
 util-linux_2.39.3.orig.tar.xz http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/util-linux_2.39.3.orig.tar.xz https://mirrors.kernel.org/ubuntu/pool/main/u/util-linux/util-linux_2.39.3.orig.tar.xz
 dosfstools_4.2.orig.tar.gz http://archive.ubuntu.com/ubuntu/pool/main/d/dosfstools/dosfstools_4.2.orig.tar.gz https://mirrors.kernel.org/ubuntu/pool/main/d/dosfstools/dosfstools_4.2.orig.tar.gz
+# Bootloader (Phase 1, P1.5): GRUB 2.12 upstream release tarball (grub-2.12.tar.xz) as redistributed unchanged in the Ubuntu archive (the "orig"
+# tarball of source package grub2 2.12-1ubuntu7). The sha256 was computed from the downloaded file and equals the value in the archive's noble
+# Sources index; the index signature (InRelease) was not verified, and GNU's upstream signature was not verified.
+grub2_2.12.orig.tar.xz http://archive.ubuntu.com/ubuntu/pool/main/g/grub2/grub2_2.12.orig.tar.xz https://mirrors.kernel.org/ubuntu/pool/main/g/grub2/grub2_2.12.orig.tar.xz

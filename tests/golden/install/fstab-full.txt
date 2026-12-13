@@ -1,0 +1,8 @@
+# /etc/aether/fstab - written by `aether install`.
+# SOURCE TARGET TYPE [OPTIONS [DUMP [PASS]]]
+tmpfs /tmp tmpfs rw,nosuid,nodev 0 0
+devpts /dev/pts devpts rw 0 0
+UUID=aaaaaaaa-0000-0000-0000-000000000004 / ext4 rw,noatime 0 1
+UUID=aaaaaaaa-0000-0000-0000-000000000002 /boot/efi vfat noatime,nofail 0 2
+UUID=aaaaaaaa-0000-0000-0000-000000000005 /home ext4 noatime 0 2
+UUID=aaaaaaaa-0000-0000-0000-000000000003 none swap sw 0 0

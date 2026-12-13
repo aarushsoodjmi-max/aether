@@ -17,10 +17,14 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "../boot/boot.h"
+#include "../install/install.h"
 #include "../ipc/aipc.h"
 #include "../ipc/aperm.h"
 #include "../netmgr/netmgr.h"
+#include "../state/state.h"
 #include "../storage/storage.h"
+#include "../storage/swap.h"
 #include "../svcreg/svcreg.h"
 #include "../users/users.h"
 
@@ -348,6 +352,8 @@ static int stor_long(const char *root, const char *method, int argc, char **argv
         else if (strcmp(a, "--timeout") == 0 && kind == 0) { key = "timeout="; want_val = 1; }
         else if (strcmp(a, "--esp") == 0 && kind == 1) { key = "esp="; want_val = 1; }
         else if (strcmp(a, "--swap") == 0 && kind == 1) { key = "swap="; want_val = 1; }
+        else if (strcmp(a, "--home") == 0 && kind == 1) { key = "home="; want_val = 1; }
+        else if (strcmp(a, "--bios-grub") == 0 && kind == 1) key = "bios-grub";
         else if (strcmp(a, "--label") == 0 && kind == 2) { key = "label="; want_val = 1; }
         else { fprintf(stderr, "aether: storage %s: unknown option '%s'\n", method, a); return EX_USAGE; }
         if (n >= AIPC_MAX_ARGS || nb >= 8) return usage_err("too many arguments");
@@ -371,7 +377,7 @@ static int cmd_storage(const char *root, int argc, char **argv)
     static const char *U = "aether storage devices | filesystems | mounts [--all] | status | defs | check | "
                            "define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME|/TARGET | umount NAME|/TARGET | \n"
                            "fstab | degraded | mount-all | umount-all | fsck NAME|/TARGET|/dev/X [--force] [--no-repair] [--timeout SEC] | \n"
-                           "partition DEVICE [--esp SIZE] [--swap SIZE] [--execute --confirm DEVICE] [--wipe-existing] | \n"
+                           "partition DEVICE [--bios-grub] [--esp SIZE] [--swap SIZE] [--home SIZE] [--execute --confirm DEVICE] [--wipe-existing] | \n"
                            "mkfs ext4|esp|swap DEVICE [--label NAME] [--execute --confirm DEVICE] [--wipe-existing]";
 
     if (strcmp(sub, "devices") == 0 && argc == 1)
@@ -675,14 +681,20 @@ void aether_sys_usage(FILE *o)
         "  storage devices | filesystems | mounts [--all] | status | defs | check | fstab | degraded\n"
         "          define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME|/TARGET | umount NAME|/TARGET\n"
         "          mount-all | umount-all | fsck NAME|/TARGET|/dev/X [--force] [--no-repair] [--timeout SEC]\n"
-        "          partition DEVICE [--esp SIZE] [--swap SIZE] [--execute --confirm DEVICE] [--wipe-existing]   (dry run by default)\n"
+        "          partition DEVICE [--bios-grub] [--esp SIZE] [--swap SIZE] [--home SIZE] [--execute --confirm DEVICE] [--wipe-existing]   (dry run by default)\n"
         "          mkfs ext4|esp|swap DEVICE [--label NAME] [--execute --confirm DEVICE] [--wipe-existing]     (dry run by default)\n"
+        "  boot status | entries | cmdline ... | default | timeout | root | serial | update-kernel | regenerate | install   (see `aether boot`)\n"
+        "  swap status | on | off | zram-setup | zram-teardown | serve     (swap partitions from fstab, zram from zram.conf)\n"
+        "  state init | status | rotate-logs [--max-kb N] [--keep N]     (persistent state, first boot, clean-shutdown record)\n"
+        "  install TARGET --firmware bios|uefi|both --rootfs DIR --kernel FILE --initramfs FILE [...]   (dry run by default)\n"
         "  service available | register NAME | unregister NAME | check | sync\n"
         "  ipc list | ping SERVICE | methods SERVICE\n");
 }
 
 int aether_sys_command(const char *root, const char *cmd, int argc, char **argv)
 {
+    int rc;
+
     if (!root)
         root = "";
     if (strcmp(cmd, "user") == 0)    return cmd_user(root, argc, argv);
@@ -691,5 +703,9 @@ int aether_sys_command(const char *root, const char *cmd, int argc, char **argv)
     if (strcmp(cmd, "network") == 0) return cmd_network(root, argc, argv);
     if (strcmp(cmd, "storage") == 0) return cmd_storage(root, argc, argv);
     if (strcmp(cmd, "ipc") == 0)     return cmd_ipc(root, argc, argv);
+    if ((rc = aether_boot_command(root, cmd, argc, argv)) >= 0) return rc;
+    if ((rc = aether_swap_command(root, cmd, argc, argv)) >= 0) return rc;
+    if ((rc = aether_state_command(root, cmd, argc, argv)) >= 0) return rc;
+    if ((rc = aether_install_command(root, cmd, argc, argv)) >= 0) return rc;
     return -1;
 }

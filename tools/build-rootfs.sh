@@ -78,6 +78,7 @@ if compgen -G "$ASS_SERVICES_DIR/*.service" >/dev/null; then
 fi
 ass_check="$("$BIN/assctl" check "$ROOT/etc/aether/ass/services" 2>&1)" \
     || { echo "ASS service definitions invalid:" >&2; echo "$ass_check" >&2; exit 1; }
+[[ -f "$PROJECT/config/zram.conf" ]] && install -m 0644 "$PROJECT/config/zram.conf" "$ROOT/etc/aether/zram.conf"
 FSTAB="${FSTAB:-$PROJECT/config/fstab}"          # tests substitute their own (block-backed lines for aether-stored)
 [[ -f "$FSTAB" ]] && install -m 0644 "$FSTAB" "$ROOT/etc/aether/fstab"
 # Core configuration (system/boot/services/logging .conf): written by aether-config, which creates only
@@ -177,6 +178,12 @@ if [[ "${GUI:-0}" == 1 ]]; then
     install -m 0644 "$PROJECT"/config/apps/*.app "$ROOT/usr/share/aether/apps/"
     if compgen -G "$PROJECT/build/gui-modules/*.ko" >/dev/null; then install -m 0644 "$PROJECT"/build/gui-modules/*.ko "$ROOT/usr/lib/aether/modules/"; else echo "warning: no staged GPU modules; the session will stay on the text console" >&2; fi
 fi
+
+# Shipped defaults (P1.8): `aether state init` copies these into place on a first boot, never over an existing file.
+mkdir -p "$ROOT/usr/share/aether/defaults/etc/aether"
+for f in "$ROOT"/etc/aether/*.conf; do
+    [[ -f "$f" ]] && install -m 0644 "$f" "$ROOT/usr/share/aether/defaults/etc/aether/$(basename "$f")"
+done
 
 [[ "${NO_IMAGE:-0}" == 1 ]] && { echo "Aether rootfs built: $ROOT"; exit 0; }
 

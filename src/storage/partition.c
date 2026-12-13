@@ -283,7 +283,8 @@ typedef struct {
     int execute, wipe;
     char confirm[256];
     char label[40];
-    unsigned long long esp_mib, swap_mib;
+    unsigned long long esp_mib, swap_mib, home_mib;
+    int bios_grub;
     char dev[256], kind[8];
 } Opts;
 
@@ -303,6 +304,12 @@ static int parse_opts(char **argv, int argc, int first, Opts *o, int partition, 
         } else if (partition && strncmp(a, "esp=", 4) == 0) {
             if (parse_size_mib(a + 4, &o->esp_mib) < 0 || o->esp_mib < 100 || o->esp_mib > 4096) {
                 stp_errf(err, errsz, "esp= must be a size like 512M between 100M and 4G"); return -1;
+            }
+        } else if (partition && strcmp(a, "bios-grub") == 0) {
+            o->bios_grub = 1;
+        } else if (partition && strncmp(a, "home=", 5) == 0) {
+            if (parse_size_mib(a + 5, &o->home_mib) < 0 || o->home_mib < 64) {
+                stp_errf(err, errsz, "home= must be a size like 20G (at least 64M)"); return -1;
             }
         } else if (partition && strncmp(a, "swap=", 5) == 0) {
             if (parse_size_mib(a + 5, &o->swap_mib) < 0 || o->swap_mib < 64 || o->swap_mib > 262144) {
@@ -362,14 +369,14 @@ int stp_partition_method(Storage *st, int argc, char **argv, AipcReply *r)
     char err[256], what[100], tool[PATH_MAX], script[1024];
     int has_data, rc, np = 0;
     unsigned long long used_mib = 0, root_mib, total_mib;
-    struct { const char *label, *guid, *name; unsigned long long mib; } p[3];
+    struct { const char *label, *guid, *name; unsigned long long mib; } p[5];
     StorageRunResult rr;
     const char *av[8];
     StorageGpt *g;
 
     memset(&o, 0, sizeof(o));
     if (argc < 1)
-        return aipc_fail(r, AIPC_E_INVALID_ARG, "usage: partition DEVICE [esp=SIZE] [swap=SIZE] [execute confirm=DEVICE] [wipe-existing]");
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "usage: partition DEVICE [bios-grub] [esp=SIZE] [swap=SIZE] [home=SIZE] [execute confirm=DEVICE] [wipe-existing]");
     stp_scpy(o.dev, sizeof(o.dev), argv[0]);
     if (parse_opts(argv, argc, 1, &o, 1, err, sizeof(err)) < 0)
         return aipc_fail(r, AIPC_E_INVALID_ARG, "%s", err);
@@ -379,13 +386,19 @@ int stp_partition_method(Storage *st, int argc, char **argv, AipcReply *r)
     if (total_mib < 3)
         return aipc_fail(r, AIPC_E_INVALID_ARG, "device too small");
     total_mib -= 2;                                  /* GPT primary + backup headers and alignment */
+    if (o.bios_grub) { p[np].label = "BIOS boot (bios_grub)"; p[np].guid = STORAGE_GUID_BIOSGRUB; p[np].name = "BIOS boot"; p[np].mib = 1; used_mib += 1; np++; }
     if (o.esp_mib) { p[np].label = "EFI system partition"; p[np].guid = STORAGE_GUID_ESP; p[np].name = "EFI System"; p[np].mib = o.esp_mib; used_mib += o.esp_mib; np++; }
     if (o.swap_mib) { p[np].label = "Linux swap"; p[np].guid = STORAGE_GUID_SWAP; p[np].name = "swap"; p[np].mib = o.swap_mib; used_mib += o.swap_mib; np++; }
     if (used_mib + 64 > total_mib)
         return aipc_fail(r, AIPC_E_INVALID_ARG, "the requested partitions (%llu MiB) leave less than 64 MiB of the %llu MiB for the root partition",
                          used_mib, total_mib);
-    root_mib = total_mib - used_mib;
-    p[np].label = "Linux filesystem"; p[np].guid = STORAGE_GUID_LINUX; p[np].name = "aether-root"; p[np].mib = 0; np++;
+    if (o.home_mib && used_mib + o.home_mib + 64 > total_mib)
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "home (%llu MiB) plus the other partitions leave less than 64 MiB for the root partition", o.home_mib);
+    root_mib = total_mib - used_mib - o.home_mib;
+    p[np].label = "Linux filesystem"; p[np].guid = STORAGE_GUID_LINUX; p[np].name = "aether-root";
+    p[np].mib = o.home_mib ? root_mib : 0;           /* the root takes "the rest" only when it is the last partition */
+    np++;
+    if (o.home_mib) { p[np].label = "Linux filesystem (/home)"; p[np].guid = STORAGE_GUID_LINUX; p[np].name = "aether-home"; p[np].mib = o.home_mib; np++; }
 
     has_data = existing_data(&t, what, sizeof(what));
     aipc_reply_line(r, "partition %s (%s, %llu MiB): new GPT with %d partition%s", o.dev, t.is_image ? "image file" : "block device",

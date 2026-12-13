@@ -1,6 +1,12 @@
 # Current Stage
 
-## Phase 1 - Persistent system (in progress)
+## Phase 1 - Persistent system (implementation complete, unverified)
+
+- Part 3 (P1.5 bootloader, P1.6 recovery entries, P1.7 `aether install`, P1.8 persistent state, P1.9 swap/zram) is **implemented and compiled; its test suites are written but have not been executed** (`docs/STATUS.md`). Do not read this as M1 reached.
+- Remaining before Phase 1 can be called done: run `make grub`, `make unit unit-san`, `sudo make integration`, `sudo KERNEL_FLAVOR=standin make qemu-install-test` (and with the own kernel) and fix what they find; record the EliteBook hardware evidence (`docs/evidence/phase1-elitebook-checklist.md`, procedure only).
+- Docs: `docs/boot.md`, `docs/install.md`, `docs/swap.md`.
+
+## Phase 1 - earlier parts (Part 1 and Part 2)
 
 - Status: **Part 1 (disk root handoff) and Part 2 (P1.1 own-kernel default, P1.3 real storage management, P1.4 partition/format wrappers) implemented and own-kernel QEMU-tested**; Phase 1 is not complete.
 - Part 1 (QEMU-tested): initramfs -> `switch_root` to an ext4 disk root (`root=`, `rootfstype=`, UUID/LABEL/PARTUUID), `tools/mk-disk-image.sh`, `run-qemu.sh DISK=`. `tests/qemu-disk-test.sh` passes **13/13** on the own kernel; the image builder now normalizes filesystem ownership to root so ASS accepts its service definitions.

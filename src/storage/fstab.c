@@ -134,9 +134,9 @@ int storage_parse_fstab(const char *text, StorageFstabEnt *out, int max)
                 stp_scpy(e->target, sizeof(e->target), tok[1]);
                 stp_scpy(e->type, sizeof(e->type), tok[2]);
                 stp_scpy(e->options, sizeof(e->options), nt > 3 ? tok[3] : "defaults");
-                e->managed = storage_fstab_is_block_source(e->source) && strcmp(e->target, "/") != 0;
+                e->managed = storage_fstab_is_block_source(e->source) && strcmp(e->target, "/") != 0 && strcmp(e->type, "swap") != 0;
                 if (!e->managed) {
-                    e->valid = 1;      /* init's business (pseudo filesystem), or the root entry that init/initramfs owns */
+                    e->valid = 1;      /* swap (aether swap, not mounted), init's business (pseudo filesystem), or the root entry that init/initramfs owns */
                 } else if ((nt > 4 && parse_digit_field(tok[4], 1, &e->dump) < 0) ||
                            (nt > 5 && parse_digit_field(tok[5], 2, &e->pass) < 0)) {
                     stp_errf(e->err, sizeof(e->err), "DUMP must be 0 or 1 and PASS 0, 1 or 2");
