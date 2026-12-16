@@ -28,11 +28,11 @@ SAN     := -g -fsanitize=address,undefined
 export SOURCE_DATE_EPOCH ?= 0
 
 BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
-        $(B)/mkinitramfs $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(GUIBINS)
+        $(B)/mkinitramfs $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(B)/aether-getty $(B)/aether-login $(B)/aether-priv $(B)/aether-dm $(GUIBINS)
 
 .PHONY: all test unit unit-san ass-unit integration busybox storage-tools rootfs initramfs kernel qemu \
         deps deps-status mirror mirror-verify check-pins check-wiring repro-check lint \
-        qemu-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
+        qemu-test qemu-login-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-dm-initramfs gui-dm-qemu-test gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
         compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test qemu-storage-test qemu-install-test grub kernel-check clean distclean
 all: $(BINS)
 
@@ -88,12 +88,29 @@ $(B)/assctl: src/svc/assctl.c $(ASSLIB) $(ASSHDR) | $(B)
 IPCSRC  := src/ipc/aipc.c src/ipc/aperm.c src/ipc/aipc_daemon.c
 IPCHDR  := src/ipc/aipc.h src/ipc/aperm.h src/ipc/aipc_daemon.h
 USERSRC := src/users/users.c
+# Phase 2: the one authentication framework (Argon2id from the pinned libsodium; docs/authentication.md). Everything that
+# authenticates links these files: sessiond, login, aether-priv, the CLI. alog gives the shared auth log.
+AUTHSRC := src/auth/auth.c src/core/alog.c
+AUTHHDR := src/auth/auth.h src/core/alog.h
+AUTHINC := -Ibuild/deps/root/usr/include
+SODIUM  := build/deps/root/usr/lib/x86_64-linux-gnu/libsodium.a
+AUTHLIBS := $(AUTHSRC) src/ipc/aperm.c $(SODIUM)
 NETSRC  := src/netmgr/netmgr.c
 STORSRC := src/storage/storage.c src/storage/runner.c src/storage/fstab.c src/storage/gpt.c src/storage/fsck.c src/storage/partition.c
 REGSRC  := src/svcreg/svcreg.c src/pkg/sha256.c
 SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/storage/storage.h src/storage/storage_priv.h src/svcreg/svcreg.h src/pkg/sha256.h
-$(B)/aether-sessiond: src/users/sessiond.c $(USERSRC) $(IPCSRC) $(SYSHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/users/sessiond.c $(USERSRC) $(IPCSRC)
+$(B)/aether-sessiond: src/users/sessiond.c src/seat/seat.c src/seat/seat.h $(USERSRC) $(IPCSRC) $(SYSHDR) $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(AUTHINC) -o $@ src/users/sessiond.c src/seat/seat.c $(USERSRC) $(IPCSRC) $(AUTHSRC) $(SODIUM)
+LOGINSRC := src/login/logincommon.c src/ipc/aipc.c src/ipc/aperm.c
+$(B)/aether-getty: src/login/getty.c $(LOGINSRC) src/login/logincommon.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/login/getty.c $(LOGINSRC)
+$(B)/aether-login: src/login/login.c $(LOGINSRC) src/login/logincommon.h $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(AUTHINC) -o $@ src/login/login.c $(LOGINSRC) $(AUTHSRC) $(SODIUM)
+$(B)/aether-dm: src/dm/dm.c $(LOGINSRC) src/login/logincommon.h src/ipc/aipc_daemon.c $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(AUTHINC) -o $@ src/dm/dm.c $(LOGINSRC) src/ipc/aipc_daemon.c $(AUTHSRC) $(SODIUM)
+PRIVSRC := src/priv/policy.c
+$(B)/aether-priv: src/priv/priv.c $(PRIVSRC) src/priv/policy.h $(LOGINSRC) src/login/logincommon.h $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(AUTHINC) -o $@ src/priv/priv.c $(PRIVSRC) $(LOGINSRC) $(AUTHSRC) $(SODIUM)
 $(B)/aether-netd: src/netmgr/netd.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/netmgr/netd.c $(NETSRC) $(IPCSRC)
 $(B)/aether-stored: src/storage/stored.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(B)
@@ -110,8 +127,8 @@ P1HDR    := $(BOOTHDR) $(INSTHDR) src/storage/swap.h src/state/state.h src/core/
 P1SRC    := $(BOOTSRC) $(INSTSRC) $(SWAPSRC) $(STATESRC)
 CLISRC  := src/cli/aether.c src/cli/aether_sys.c src/hw/hw.c src/core/config.c src/core/config_edit.c src/core/service.c src/core/service_order.c $(ASSLIB) \
            $(USERSRC) $(NETSRC) $(STORSRC) $(REGSRC) $(IPCSRC) $(P1SRC)
-$(B)/aether: $(CLISRC) src/cli/aether_sys.h src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h $(SYSHDR) $(P1HDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw -o $@ $(CLISRC)
+$(B)/aether: $(CLISRC) src/cli/aether_sys.h src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h $(SYSHDR) $(P1HDR) $(AUTHHDR) $(SODIUM) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw $(AUTHINC) -o $@ $(CLISRC) src/auth/auth.c $(SODIUM)
 
 $(B)/mkinitramfs: tools/mkinitramfs.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
@@ -132,11 +149,11 @@ $(B)/aether-pm: $(PMSRC) src/pm/main.c $(PMHDR) $(SODIUM) | $(B)
 # --- Aether GUI (compositor, shell, settings, notifications) ---
 GUISRC_COMMON := src/gui/gfx.c src/gui/font8x16.c src/gui/proto.c src/gui/font.c src/gui/fontdata.c src/gui/icons.c
 GUIHDR := $(wildcard src/gui/*.h)
-GUIBINS := $(B)/aether-compositor $(B)/aether-shell $(B)/aether-settings $(B)/aether-notify $(B)/aether-terminal $(B)/aether-files
+GUIBINS := $(B)/aether-compositor $(B)/aether-shell $(B)/aether-settings $(B)/aether-notify $(B)/aether-terminal $(B)/aether-files $(B)/aether-greeter
 UICORE := $(GUISRC_COMMON) src/gui/ui.c
 
-$(B)/aether-compositor: src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c $(GUISRC_COMMON) $(GUIHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c $(GUISRC_COMMON) -lm
+$(B)/aether-compositor: src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(GUISRC_COMMON) $(GUIHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(GUISRC_COMMON) -lm
 $(B)/aether-shell: src/gui/shell.c src/gui/appmeta.c src/gui/wallpaper.c src/gui/ctxmenu.c $(UICORE) $(GUIHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/shell.c src/gui/appmeta.c src/gui/wallpaper.c src/gui/ctxmenu.c $(UICORE) -lm
 $(B)/aether-settings: src/gui/settings.c $(UICORE) $(GUIHDR) | $(B)
@@ -144,19 +161,33 @@ $(B)/aether-settings: src/gui/settings.c $(UICORE) $(GUIHDR) | $(B)
 $(B)/aether-notify: src/gui/notify.c $(UICORE) $(GUIHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/notify.c $(UICORE) -lm
 
-$(B)/aether-terminal: src/gui/terminal.c src/gui/term_vt.c src/gui/input.c $(UICORE) $(GUIHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/terminal.c src/gui/term_vt.c src/gui/input.c $(UICORE) -lm
-$(B)/aether-files: src/gui/files.c src/gui/fm_core.c src/gui/input.c $(UICORE) $(GUIHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/files.c src/gui/fm_core.c src/gui/input.c $(UICORE) -lm
+$(B)/aether-greeter: src/gui/greeter.c src/login/logincommon.c src/ipc/aipc.c src/ipc/aperm.c $(UICORE) $(GUIHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/greeter.c src/login/logincommon.c src/ipc/aipc.c src/ipc/aperm.c $(UICORE) -lm
+$(B)/aether-terminal: src/gui/terminal.c src/gui/term_vt.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) $(GUIHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/terminal.c src/gui/term_vt.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) -lm
+$(B)/aether-files: src/gui/files.c src/gui/fm_core.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) $(GUIHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/files.c src/gui/fm_core.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) -lm
 
 gui: $(GUIBINS)
 
 gui-initramfs: all gui compat-runtime compat-tests-build
 	tools/build-compat-repo.sh >/dev/null
-	COMPAT=1 GUI=1 ROOT=$(CURDIR)/build/rootfs-gui IMAGE=$(CURDIR)/build/aether-gui-initramfs.cpio.gz tools/build-rootfs.sh
+	COMPAT=1 GUI=1 GUI_LEGACY_ROOT=1 ROOT=$(CURDIR)/build/rootfs-gui IMAGE=$(CURDIR)/build/aether-gui-initramfs.cpio.gz tools/build-rootfs.sh
+
+# The supported desktop image: display manager + greeter, desktop as the signed-in user. Needs a human (or tests/gui/qemu-dm-test.sh) to type a password.
+gui-dm-initramfs: all gui compat-runtime compat-tests-build
+	tools/build-compat-repo.sh >/dev/null
+	COMPAT=1 GUI=1 AETHER_FIRST_USER=$${AETHER_FIRST_USER-} AETHER_FIRST_USER_PASSWORD=$${AETHER_FIRST_USER_PASSWORD:-} ROOT=$(CURDIR)/build/rootfs-gui-dm IMAGE=$(CURDIR)/build/aether-gui-dm-initramfs.cpio.gz tools/build-rootfs.sh
 
 gui-qemu-test: gui-initramfs
 	tests/gui/qemu-gui-test.sh
+
+# Supported non-root desktop cold boot, real greeter interaction and session identity check.
+gui-dm-qemu-test: all gui compat-runtime
+	@python3 tests/gui/qemu-dm-test.py --build-image
+
+gui-dm-qemu-greeter: all gui compat-runtime
+	@python3 tests/gui/qemu-dm-test.py --build-image --greeter-only
 
 # Interactive-desktop test in QEMU: real pointer devices (PS/2 mouse, usb-tablet, virtio-tablet), launcher, windows, terminal, files.
 gui-interactive-test: gui-initramfs
@@ -228,8 +259,17 @@ ass-unit: $(ASSTEST)
 $(T)/test_ipc: tests/test_ipc.c $(IPCSRC) $(IPCHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_ipc.c $(IPCSRC)
 
-$(T)/test_users: tests/test_users.c $(USERSRC) $(IPCSRC) $(SYSHDR) | $(T)
-	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_users.c $(USERSRC) $(IPCSRC)
+$(T)/test_users: tests/test_users.c $(USERSRC) $(IPCSRC) $(SYSHDR) $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined $(AUTHINC) -o $@ tests/test_users.c $(USERSRC) $(IPCSRC) $(AUTHSRC) $(SODIUM)
+$(T)/test_auth: tests/test_auth.c $(AUTHSRC) $(AUTHHDR) src/ipc/aperm.c $(SODIUM) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined $(AUTHINC) -o $@ tests/test_auth.c $(AUTHSRC) src/ipc/aperm.c $(SODIUM)
+$(T)/test_sessiond: tests/test_sessiond.c $(USERSRC) $(IPCSRC) $(SYSHDR) $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined $(AUTHINC) -o $@ tests/test_sessiond.c $(USERSRC) $(IPCSRC) $(AUTHSRC) $(SODIUM)
+SEATSRC := src/seat/seat.c
+$(T)/test_priv: tests/test_priv.c src/priv/policy.c src/priv/policy.h | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_priv.c src/priv/policy.c
+$(T)/test_seat: tests/test_seat.c $(SEATSRC) src/seat/seat.h $(USERSRC) $(IPCSRC) $(SYSHDR) $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined $(AUTHINC) -o $@ tests/test_seat.c $(SEATSRC) $(USERSRC) $(IPCSRC) $(AUTHSRC) $(SODIUM)
 $(T)/test_netmgr: tests/test_netmgr.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_netmgr.c $(NETSRC) $(IPCSRC)
 $(T)/test_storage: tests/test_storage.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(T)
@@ -251,7 +291,7 @@ $(T)/test_swap: tests/test_swap.c $(SWAPSRC) src/storage/swap.h $(STORSRC) $(IPC
 $(T)/test_state: tests/test_state.c $(STATESRC) src/state/state.h $(C)/config.c src/ipc/aperm.c | $(T)
 	$(CC) $(P1FLAGS) -o $@ tests/test_state.c $(STATESRC) $(C)/config.c src/ipc/aperm.c
 
-NEWTEST := $(T)/test_boot $(T)/test_install $(T)/test_swap $(T)/test_state $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg
+NEWTEST := $(T)/test_boot $(T)/test_install $(T)/test_swap $(T)/test_state $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg $(T)/test_auth $(T)/test_sessiond $(T)/test_seat $(T)/test_priv
 unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
 	$(T)/test_alog
 	$(T)/test_bootstate
@@ -267,6 +307,10 @@ unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config
 	$(T)/test_swap
 	$(T)/test_state
 	$(T)/test_svcreg
+	$(T)/test_auth
+	$(T)/test_sessiond
+	$(T)/test_seat
+	$(T)/test_priv
 	$(T)/test_ass_def
 	$(T)/test_ass_graph
 	$(T)/test_ass_mgr
@@ -285,7 +329,7 @@ unit-san:
 unit-san: export UBSAN_OPTIONS = halt_on_error=1:print_stacktrace=1
 unit-san: export ASAN_OPTIONS = detect_leaks=1:strict_string_checks=1
 
-GUITEST_SRC := src/gui/gfx.c src/gui/font8x16.c src/gui/font.c src/gui/fontdata.c src/gui/icons.c src/gui/wallpaper.c src/gui/appmeta.c src/gui/proto.c src/gui/wm.c src/gui/input.c src/gui/term_vt.c src/gui/fm_core.c src/gui/ctxmenu.c src/gui/ui.c
+GUITEST_SRC := src/gui/gfx.c src/gui/font8x16.c src/gui/font.c src/gui/fontdata.c src/gui/icons.c src/gui/wallpaper.c src/gui/appmeta.c src/gui/proto.c src/gui/wm.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c src/gui/term_vt.c src/gui/fm_core.c src/gui/ctxmenu.c src/gui/ui.c
 $(T)/test_gui_unit: tests/test_gui_unit.c $(GUITEST_SRC) $(GUIHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-result -Wno-misleading-indentation -Isrc/gui -fsanitize=address,undefined -o $@ tests/test_gui_unit.c $(GUITEST_SRC) -lm
 
@@ -314,6 +358,7 @@ integration: all $(B)/busybox $(T)/aether-init-test $(T)/aether-init-test-mounts
 	bash tests/integration-install.sh
 	bash tests/integration-swap-state.sh
 	bash tests/integration-daemons.sh
+	bash tests/integration-isolation.sh
 
 test: unit integration pm-test
 
@@ -338,6 +383,10 @@ qemu: initramfs
 
 qemu-test: initramfs
 	tests/qemu-boot-test.sh
+	python3 tests/qemu-login-test.py
+
+qemu-login-test: initramfs
+	python3 tests/qemu-login-test.py
 
 # QEMU boot test of the C init and of the preserved legacy fallback (needs QEMU + a kernel).
 qemu-init-test: initramfs

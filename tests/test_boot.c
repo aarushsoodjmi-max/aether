@@ -266,7 +266,7 @@ static void test_files(void)
     CHECK(!exists("/boot/grub/grub.cfg.bak"), "regenerate: no backup is made when nothing changes");
     snprintf(c.cmdline, sizeof(c.cmdline), "quiet");
     CHECK(boot_regenerate(&b, &c, &changed, err, sizeof(err)) == 0 && changed == 1 && exists("/boot/grub/grub.cfg.bak"), "regenerate: a change keeps the previous grub.cfg as .bak");
-    CHECK(strstr(slurp(P("/boot/grub/grub.cfg.bak")), "loglevel=3") != NULL, "regenerate: the backup is the previous content");
+    CHECK(slurp(P("/boot/grub/grub.cfg.bak")) && strstr(slurp(P("/boot/grub/grub.cfg.bak")), "loglevel=3") != NULL, "regenerate: the backup is the previous content");
 
     {   /* failure leaves the working file alone */
         char before[BOOT_CFG_MAX];
@@ -494,6 +494,7 @@ static void test_cli(void)
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);   /* keep the output of a crashing check visible */
     if (!mkdtemp(root)) { perror("mkdtemp"); return 2; }
     test_validators();
     test_cmdline();

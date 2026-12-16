@@ -86,7 +86,7 @@ int main(void)
     CHECK(call(u, &USER, "aipc1 user root") == AIPC_OK && has("system account") && has("uid:      0"), "user: details");
     CHECK(call(u, &USER, "aipc1 user ghost") == AIPC_E_NOT_FOUND && call(u, &USER, "aipc1 user ../x") == AIPC_E_INVALID_ARG, "user: unknown -> not-found; bad name -> invalid-arg");
     CHECK(call(u, &USER, "aipc1 groups") == AIPC_OK && has("nogroup") && call(u, &USER, "aipc1 group root") == AIPC_OK && has("primary group of: root"), "groups: list and details");
-    CHECK(call(u, &USER, "aipc1 status") == AIPC_OK && has("password authentication: not provided"), "status: states honestly that there is no authentication");
+    CHECK(call(u, &USER, "aipc1 status") == AIPC_OK && has("password authentication: Argon2id (libsodium)"), "status: states which authentication mechanism is in use");
 
     /* ---- authorisation */
     CHECK(call(u, &USER, "aipc1 user-create bob") == AIPC_E_DENIED && call(u, &USER, "aipc1 user-delete bob confirm=yes") == AIPC_E_DENIED &&

@@ -14,7 +14,7 @@ typedef void (*UiCallback)(UiWindow *w, int widget, void *user);
 typedef void (*UiDraw)(UiWindow *w, int widget, Surface *s);          /* custom widgets paint themselves into the window surface */
 typedef enum { UI_LABEL, UI_BUTTON, UI_TOGGLE, UI_SEPARATOR, UI_ENTRY, UI_CUSTOM } UiType;
 typedef struct {
-    UiType type; Rect r; char text[96]; uint32_t fg, bg; int page, hover, pressed, checked, primary, weight, px, align, disabled, interactive;
+    UiType type; Rect r; char text[96]; uint32_t fg, bg; int page, hover, pressed, checked, primary, weight, px, align, disabled, interactive, secret;
     UiCallback cb; void *user; UiDraw draw; const char *hint;
 } UiWidget;
 #define UI_MAX_WIDGETS 160
@@ -50,6 +50,8 @@ int ui_button_primary(UiWindow *w, Rect r, const char *text, UiCallback cb, void
 int ui_toggle(UiWindow *w, int x, int y, const char *text, int checked, UiCallback cb, void *user, int page);
 int ui_separator(UiWindow *w, Rect r, int page);
 int ui_entry(UiWindow *w, Rect r, const char *hint, UiCallback on_change, void *user, int page);                    /* single-line text entry; takes focus */
+int ui_entry_secret(UiWindow *w, Rect r, const char *hint, UiCallback on_change, void *user, int page);        /* like ui_entry, but the text is drawn as dots (passwords); wipe it with ui_wipe_entry */
+void ui_wipe_entry(UiWindow *w, int widget);                                  /* overwrite the entry's text in memory, then clear it */
 int ui_custom(UiWindow *w, Rect r, UiDraw draw, UiCallback on_click, void *user, int interactive, int page);
 void ui_clear(UiWindow *w);                                                   /* remove all widgets (before re-laying out) */
 void ui_set_text(UiWindow *w, int widget, const char *text);

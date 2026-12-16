@@ -53,8 +53,9 @@ int aipc_daemon_run(const AipcDaemon *d, const char *ipc_dir)
     if (d->started)
         d->started(d->ctx);
     for (;;) {
-        struct pollfd pf[2] = { { lfd, POLLIN, 0 }, { sfd, POLLIN, 0 } };
-        int pr = poll(pf, 2, d->tick_ms > 0 ? d->tick_ms : -1);
+        struct pollfd pf[2 + 48] = { { lfd, POLLIN, 0 }, { sfd, POLLIN, 0 } };
+        int nx = d->extra_fds ? d->extra_fds(d->ctx, pf + 2, 48) : 0;
+        int pr = poll(pf, (nfds_t)(2 + nx), d->tick_ms > 0 ? d->tick_ms : -1);
 
         if (pr < 0 && errno != EINTR) {
             fprintf(stderr, "%s: poll: %s\n", d->name, strerror(errno));
@@ -70,7 +71,9 @@ int aipc_daemon_run(const AipcDaemon *d, const char *ipc_dir)
             }
         }
         if (pr > 0 && (pf[0].revents & POLLIN))
-            aipc_serve_one(lfd, d->svc, d->ctx, 0);
+            aipc_serve_one(lfd, d->svc, d->svc_ctx ? d->svc_ctx : d->ctx, 0);
+        if (pr > 0 && nx > 0 && d->extra_ready)
+            d->extra_ready(d->ctx, pf + 2, nx);
         if (d->tick)
             d->tick(d->ctx);
     }

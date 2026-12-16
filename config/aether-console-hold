@@ -1,0 +1,4 @@
+#!/bin/sh
+# C init requires a console service to keep its console slot alive. The
+# authenticated tty gettys are started by ASS; never provide a root shell here.
+exec /bin/busybox sleep 2147483647

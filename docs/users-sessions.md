@@ -1,18 +1,14 @@
 # Users, groups and sessions (v0.3)
 
-Implemented in `src/users/` (`users.c` library, `sessiond.c` daemon). Tests: `tests/test_users.c` (70 checks), `tests/integration-sys.sh`.
+Implemented in `src/users/` (`users.c` library, `sessiond.c` daemon). Tests: `tests/test_users.c` (70), `tests/test_sessiond.c` (62), `tests/integration-sys.sh`, `tests/integration-isolation.sh`.
 
 ## What it is
 
 An identity and session **foundation**. `aether-sessiond` is an ASS service (`config/ass/services/sessiond.service`) that serves the `sessiond`
 aipc service on `/run/aether/ipc/sessiond.sock` (mode 0666; the per-method ACL is the protection, see `ipc.md`).
 
-## What it is not: there is no login
-
-**v0.3 has no password-based login, no PAM and no authentication of any kind.** Every account Aether creates is *locked*: `!` in `/etc/shadow`.
-Aether never reads, writes, hashes or stores a password. Nobody can "log in" as a created user; the boot console and the desktop session are still
-root processes (pre-existing). A session record is a *bookkeeping fact* ("this user has a graphical session whose leader is pid N"), not proof that anyone
-authenticated. A real login (PAM or an equivalent, with a vetted password hashing library) is future work and is deliberately not faked here.
+## Authentication (superseded: Phase 2)
+Since Phase 2 there **is** authentication: passwords (Argon2id via libsodium), `getty`/`login`, `su`/`sudo`, a greeter and a screen lock, all through one framework. See `authentication.md`, `privilege.md`, `seat.md`, `greeter-lock-runtime.md`. New accounts are still created locked (`!`) until a password is set with `aether user passwd`. `session-open ... authenticated=yes` is root-only.
 
 ## Identity storage
 
@@ -28,26 +24,25 @@ Standard Linux files, so every existing tool and a future login stack agree: `/e
 
 ## Sessions
 
-Records in `/run/aether/sessions/sN.session` (tmpfs: gone at reboot by design). Types: `graphical`, `console`, `service`. A record stores user, uid, type, leader pid, the
+Records in `/run/aether/sessions/sN.session` (tmpfs: gone at reboot by design). Types: `graphical`, `console`, `service`, `greeter`. A record stores user, uid, type, leader pid, the
 leader's start time (`/proc/PID/stat` field 22, so a recycled pid does not keep a session alive) and the open time. At most 64 sessions. `sessiond` forgets
 sessions whose leader has exited (every 5 s); `session-close` removes one explicitly. `session-open USER TYPE [pid=N]` without a pid records no leader (it stays until closed).
 Mutations are root-only; reads are open to any local user.
 
-Desktop: `config/gui/aether-session` opens a `graphical` session for `root` with the compositor as leader and closes it when the compositor exits. This is **best effort**:
-if `sessiond` is not running nothing changes and the desktop starts exactly as before.
+Phase 2 additions: `session-lock|unlock|terminate|activate`, a per-user `/run/user/UID` (0700) created with the first session and removed with the last, leftover-process sweep at the end of a user's last session, and the seat (`seat.md`). The desktop is started by the display manager as the authenticated user (`greeter-lock-runtime.md`), not as root.
 
 ## CLI
 
 ```
 aether user list | show NAME | create NAME [uid=N] [shell=PATH] [comment=TEXT] | delete NAME --yes [--remove-home]
 aether group list | show NAME | create NAME [gid=N] | delete NAME --yes | add USER GROUP | remove USER GROUP
-aether session list | status [ID] | open USER graphical|console|service [pid=N] | close ID
+aether session list | status [ID] | open USER graphical|console|service|greeter [pid=N] [vt=N] [tty=T] | close ID
+aether session lock [ID] | unlock ID [--stdin] | terminate ID | activate ID
+aether user passwd NAME [--stdin] | lock | unlock | aging NAME ... | expire NAME | failreset NAME
+aether lock
 ```
 Read commands work even if `sessiond` is down (the CLI reads the files directly and says so on stderr). Mutating commands need the daemon and root (exit 3 if the daemon is down, "denied" if not root).
 
 ## Limitations
-
-* No authentication, no PAM, no `su`/`sudo`, no screen locking, no per-user desktop or home skeleton, no quota. Supplementary groups are not part of IPC authorization (only the caller's primary gid is checked for group ACLs).
-* Password aging, account expiry and `/etc/login.defs` are not implemented.
-* The `shadow` file is created (0600) if absent.
-* Not tested: any real login stack, multi-user desktop, QEMU, hardware.
+* Supplementary groups are not part of IPC authorization (only the caller's primary gid is checked for group ACLs). No quota, no per-user home skeleton, no `/etc/login.defs`.
+* Evidence: `test_users.c` 70, `test_sessiond.c` 62, `integration-sys.sh` 93, `integration-isolation.sh` 169. Not tested: QEMU, hardware, a multi-user graphical desktop.

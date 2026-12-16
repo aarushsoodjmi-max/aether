@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #include "users.h"
 #include "../ipc/aperm.h"
+#include "../auth/auth.h"
+
+#include <sodium.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -12,15 +15,21 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
 #define FILE_MAX (1024 * 1024)
 #define LINE_MAX_LEN 2000
 
+#define KILL_PENDING_MAX 16
 struct Users {
     char   root[256];
     time_t last_prune;
+    UsersHooks hooks;
+    long spare_pid;                               /* a pid the leftover-process sweep must not signal (the caller of session-terminate) */
+    struct { unsigned uid; long pid; unsigned long long lstart; time_t deadline; } kill_pending[KILL_PENDING_MAX];
+    int    nkill;
 };
 
 typedef struct { char **v; int n; } Lines;
@@ -309,10 +318,14 @@ static int shadow_state(const Db *d, const char *name, char *out, size_t sz)
         return 0;
     }
     h = d->sh.v[i] + strlen(name) + 1;
-    if (h[0] == '!' || h[0] == '*')
+    if ((h[0] == '!' && (h[1] == ':' || h[1] == '\0')) || h[0] == '*')
         snprintf(out, sz, "locked");
+    else if (h[0] == '!')
+        snprintf(out, sz, "locked-by-admin");
     else if (h[0] == ':' || h[0] == '\0')
         snprintf(out, sz, "empty-password");
+    else if (strncmp(h, "$argon2id$", 10) == 0)
+        snprintf(out, sz, "password-set");
     else
         snprintf(out, sz, "password-set(external)");
     return 0;
@@ -335,12 +348,41 @@ static int id_in_use(const Db *d, unsigned id)
 /* ------------------------------------------------------------------ sessions */
 
 typedef struct {
-    char id[16], user[33], type[12];
-    unsigned uid;
+    char id[16], user[33], type[12], tty[16], seat[12], service[16];
+    unsigned uid, gid;
     long leader;
     unsigned long long lstart;
     long long started;
+    int locked, authed, active, vt;
 } Sess;
+
+/* /proc files report st_size 0, so aperm_read_file (which trusts st_size) returns nothing for them: read to EOF instead.
+ * (Found by tests/integration-isolation.sh on a real kernel; the unit tests use plain files and could not see it.) */
+static char *proc_read(const char *path)
+{
+    char *buf = malloc(8193);
+    size_t got = 0;
+    int fd;
+
+    if (!buf)
+        return NULL;
+    fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0) { free(buf); return NULL; }
+    for (;;) {
+        ssize_t n = read(fd, buf + got, 8192 - got);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+        if (got >= 8192)
+            break;
+    }
+    close(fd);
+    buf[got] = '\0';
+    return buf;
+}
 
 static int proc_start(const Users *u, long pid, unsigned long long *st)
 {
@@ -349,7 +391,7 @@ static int proc_start(const Users *u, long pid, unsigned long long *st)
     int ok;
 
     snprintf(p, sizeof(p), "%s/proc/%ld/stat", u->root, pid);
-    txt = aperm_read_file(p, 4096, NULL, NULL, 0);
+    txt = proc_read(p);
     if (!txt)
         return -1;
     cp = strrchr(txt, ')');
@@ -396,6 +438,14 @@ static int sess_parse(const char *id, const char *txt, Sess *s)
         else if (strcmp(ln, "LEADER") == 0) { s->leader = strtol(eq, NULL, 10); }
         else if (strcmp(ln, "LEADER_START") == 0) { s->lstart = strtoull(eq, NULL, 10); }
         else if (strcmp(ln, "STARTED") == 0) { s->started = strtoll(eq, NULL, 10); }
+        else if (strcmp(ln, "GID") == 0) { unsigned v; if (parse_uint(eq, &v) == 0) s->gid = v; }
+        else if (strcmp(ln, "LOCKED") == 0) { s->locked = eq[0] == '1'; }
+        else if (strcmp(ln, "AUTH") == 0) { s->authed = eq[0] == '1'; }
+        else if (strcmp(ln, "ACTIVE") == 0) { s->active = eq[0] == '1'; }
+        else if (strcmp(ln, "VT") == 0) { s->vt = atoi(eq); if (s->vt < 0 || s->vt > 63) s->vt = 0; }
+        else if (strcmp(ln, "TTY") == 0 && strlen(eq) < sizeof(s->tty)) { snprintf(s->tty, sizeof(s->tty), "%s", eq); }
+        else if (strcmp(ln, "SEAT") == 0 && strlen(eq) < sizeof(s->seat)) { snprintf(s->seat, sizeof(s->seat), "%s", eq); }
+        else if (strcmp(ln, "SERVICE") == 0 && strlen(eq) < sizeof(s->service)) { snprintf(s->service, sizeof(s->service), "%s", eq); }
     }
     free(copy);
     return have == 7 ? 0 : -1;
@@ -408,8 +458,11 @@ static int sess_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-/* Load live sessions sorted by id; records whose leader is gone are removed (best effort) and hidden. */
-static int sess_load(const Users *u, Sess *out, int max)
+static void sess_cleanup(Users *u, const Sess *s);
+
+/* Load sessions sorted by id. With prune, records whose leader is gone are removed and cleaned up (runtime directory,
+ * seat devices, leftover processes) and hidden; without it they are skipped only (used inside cleanup itself). */
+static int sess_scan(Users *u, Sess *out, int max, int prune)
 {
     char dir[300], path[600];
     DIR *d;
@@ -438,10 +491,14 @@ static int sess_load(const Users *u, Sess *out, int max)
         if (sess_parse(id, txt, &s) == 0) {
             unsigned long long st;
 
-            if (s.leader > 0 && (proc_start(u, s.leader, &st) < 0 || st != s.lstart))
-                unlink(path);                    /* leader exited: the session is over */
-            else
+            if (s.leader > 0 && (proc_start(u, s.leader, &st) < 0 || st != s.lstart)) {
+                if (prune) {
+                    unlink(path);                /* leader exited: the session is over */
+                    sess_cleanup(u, &s);
+                }
+            } else {
                 out[n++] = s;
+            }
         }
         free(txt);
     }
@@ -450,15 +507,160 @@ static int sess_load(const Users *u, Sess *out, int max)
     return n;
 }
 
-static int sessions_for_uid(const Users *u, unsigned uid)
+static int sess_load(Users *u, Sess *out, int max) { return sess_scan(u, out, max, 1); }
+
+static int sessions_for_uid(Users *u, unsigned uid)
 {
     Sess s[USERS_MAX_SESSIONS];
-    int n = sess_load(u, s, USERS_MAX_SESSIONS), c = 0;
+    int n = sess_scan(u, s, USERS_MAX_SESSIONS, 0), c = 0;
 
     for (int i = 0; i < n; i++)
         if (s[i].uid == uid)
             c++;
     return c;
+}
+
+static void sess_info(const Sess *s, UsersSessInfo *o)
+{
+    memset(o, 0, sizeof(*o));
+    snprintf(o->id, sizeof(o->id), "%s", s->id);
+    snprintf(o->user, sizeof(o->user), "%s", s->user);
+    snprintf(o->type, sizeof(o->type), "%s", s->type);
+    snprintf(o->tty, sizeof(o->tty), "%s", s->tty);
+    snprintf(o->seat, sizeof(o->seat), "%s", s->seat);
+    o->uid = s->uid;
+    o->gid = s->gid;
+    o->leader = s->leader;
+    o->vt = s->vt;
+    o->locked = s->locked;
+    o->active = s->active;
+}
+
+static int sess_write(Users *u, const Sess *s)
+{
+    char dir[300], path[400], rec[900], err[200];
+
+    sess_dir(u, dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%s/%s.session", dir, s->id);
+    snprintf(rec, sizeof(rec),
+             "USER=%s\nUID=%u\nGID=%u\nTYPE=%s\nLEADER=%ld\nLEADER_START=%llu\nSTARTED=%lld\nLOCKED=%d\nAUTH=%d\nACTIVE=%d\nVT=%d\nTTY=%s\nSEAT=%s\nSERVICE=%s\n",
+             s->user, s->uid, s->gid, s->type, s->leader, s->lstart, s->started, s->locked, s->authed, s->active, s->vt,
+             s->tty[0] ? s->tty : "-", s->seat[0] ? s->seat : "-", s->service[0] ? s->service : "-");
+    return aperm_write_file_atomic(path, rec, strlen(rec), 0644, (uid_t)-1, (gid_t)-1, err, sizeof(err));
+}
+
+static int sess_find(Users *u, const char *id, Sess *out)
+{
+    Sess s[USERS_MAX_SESSIONS];
+    int n = sess_load(u, s, USERS_MAX_SESSIONS);
+
+    for (int i = 0; i < n; i++)
+        if (strcmp(s[i].id, id) == 0) {
+            *out = s[i];
+            return 0;
+        }
+    return -1;
+}
+
+/* ---- per-user runtime directory (P2.8): <root>/run/user/UID, mode 0700, owned by the user ---- */
+
+static int rm_tree(int parent, const char *name, dev_t dev, int depth);
+
+static int has_runtime(const char *type) { return strcmp(type, "service") != 0; }
+
+static void runtime_path(const Users *u, unsigned uid, char *buf, size_t sz)
+{
+    char rel[64];
+
+    snprintf(rel, sizeof(rel), "/run/user/%u", uid);
+    P(buf, sz, u, rel);
+}
+
+static int runtime_create(Users *u, unsigned uid, unsigned gid, char *err, size_t errsz)
+{
+    char base[300], p[330];
+
+    P(base, sizeof(base), u, "/run/user");
+    if (aperm_ensure_dir(base, 0755, geteuid() ? geteuid() : 0, geteuid() ? getegid() : 0, err, errsz) < 0)
+        return -1;
+    runtime_path(u, uid, p, sizeof(p));
+    if (u->root[0] && geteuid() != 0)            /* unit tests on a fake root as a normal user: cannot chown to a stranger */
+        return aperm_ensure_dir(p, 0700, geteuid(), getegid(), err, errsz);
+    return aperm_ensure_dir(p, 0700, uid, gid, err, errsz);
+}
+
+static void runtime_remove(Users *u, unsigned uid)
+{
+    char base[300], name[32];
+    int fd;
+    struct stat sb;
+
+    if (uid == 0)
+        return;
+    P(base, sizeof(base), u, "/run/user");
+    snprintf(name, sizeof(name), "%u", uid);
+    fd = open(base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    if (fstatat(fd, name, &sb, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(sb.st_mode))
+        (void)rm_tree(fd, name, sb.st_dev, 0);
+    close(fd);
+}
+
+/* ---- leftover processes of a user whose last session ended (KillUserProcesses): SIGTERM now, SIGKILL after 3 s ---- */
+
+static void kill_uid_procs(Users *u, unsigned uid, int sig)
+{
+    DIR *d;
+    struct dirent *de;
+    char p[320];
+
+    if (u->root[0] || uid == 0)
+        return;                                   /* only on a real system; never uid 0 */
+    d = opendir("/proc");
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL) {
+        char *txt, *line;
+        long pid = strtol(de->d_name, NULL, 10);
+        unsigned ruid = 0;
+
+        if (pid <= 1 || pid == (long)getpid() || pid == u->spare_pid)
+            continue;
+        snprintf(p, sizeof(p), "/proc/%ld/status", pid);
+        txt = proc_read(p);
+        if (!txt)
+            continue;
+        line = strstr(txt, "\nUid:");
+        if (line && sscanf(line + 5, "%u", &ruid) == 1 && ruid == uid)
+            kill((pid_t)pid, sig);
+        free(txt);
+    }
+    closedir(d);
+}
+
+static void sess_cleanup(Users *u, const Sess *s)
+{
+    UsersSessInfo si;
+
+    sess_info(s, &si);
+    if (u->hooks.session_removed)
+        u->hooks.session_removed(u->hooks.ud, &si);
+    auth_audit(u->root, "SESSION end id=%s user=%s uid=%u type=%s", s->id, s->user, s->uid, s->type);
+    if (!has_runtime(s->type) || s->uid == 0)
+        return;
+    if (sessions_for_uid(u, s->uid) > 0)
+        return;                                   /* the user still has another session: keep the shared resources */
+    kill_uid_procs(u, s->uid, SIGTERM);
+    if (!u->root[0] && u->nkill < KILL_PENDING_MAX)
+    {
+        u->kill_pending[u->nkill].uid = s->uid;
+        u->kill_pending[u->nkill].pid = 0;
+        u->kill_pending[u->nkill].lstart = 0;
+        u->kill_pending[u->nkill].deadline = time(NULL) + 3;
+        u->nkill++;
+    }
+    runtime_remove(u, s->uid);
 }
 
 static void fmt_utc(long long t, char *o, size_t sz)
@@ -711,7 +913,7 @@ static int h_user_create(void *ctx, const AipcCaller *who, int argc, char **argv
     if (lines_save(p_pw, &db.pw, 0644, err, sizeof(err)) < 0) goto fail;
 
     rl(r, "created user %s: uid=%u gid=%u home=%s shell=%s", argv[0], uid, gid, hd, shell);
-    rl(r, "account is LOCKED: Aether v0.3 provides no password authentication");
+    rl(r, "account is LOCKED until a password is set: aether user passwd %s", argv[0]);
     goto out;
 fail:
     {
@@ -1043,6 +1245,62 @@ static int h_group_remove(void *ctx, const AipcCaller *who, int argc, char **arg
 
 /* ------------------------------------------------------ session handlers */
 
+/* ---- session options shared by session-open: pid=N vt=N tty=NAME service=NAME seat=seat0 authenticated=yes ---- */
+
+typedef struct { long pid; int vt; char tty[16], service[16], seat[12]; int authed; } OpenOpts;
+
+static int valid_token(const char *s, size_t max)
+{
+    size_t n = strlen(s);
+
+    if (n == 0 || n > max)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == '_'))
+            return 0;
+    return 1;
+}
+
+static int parse_open_opts(int argc, char **argv, OpenOpts *o, AipcReply *r)
+{
+    memset(o, 0, sizeof(*o));
+    for (int i = 2; i < argc; i++) {
+        char *a = argv[i], *end;
+
+        if (strncmp(a, "pid=", 4) == 0) {
+            errno = 0;
+            o->pid = strtol(a + 4, &end, 10);
+            if (errno || *end || !a[4] || o->pid < 1 || o->pid > 4194304)
+                return aipc_fail(r, AIPC_E_INVALID_ARG, "pid must be 1..4194304");
+        } else if (strncmp(a, "vt=", 3) == 0) {
+            long v = strtol(a + 3, &end, 10);
+
+            if (*end || !a[3] || v < 1 || v > 63)
+                return aipc_fail(r, AIPC_E_INVALID_ARG, "vt must be 1..63");
+            o->vt = (int)v;
+        } else if (strncmp(a, "tty=", 4) == 0) {
+            if (!valid_token(a + 4, 15))
+                return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid tty name");
+            snprintf(o->tty, sizeof(o->tty), "%s", a + 4);
+        } else if (strncmp(a, "service=", 8) == 0) {
+            if (!valid_token(a + 8, 15))
+                return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid service name");
+            snprintf(o->service, sizeof(o->service), "%s", a + 8);
+        } else if (strncmp(a, "seat=", 5) == 0) {
+            if (strcmp(a + 5, "seat0") != 0)
+                return aipc_fail(r, AIPC_E_INVALID_ARG, "only seat0 exists");
+            snprintf(o->seat, sizeof(o->seat), "%s", a + 5);
+        } else if (strcmp(a, "authenticated=yes") == 0) {
+            o->authed = 1;
+        } else {
+            return aipc_fail(r, AIPC_E_INVALID_ARG, "expected pid=N, vt=N, tty=NAME, service=NAME, seat=seat0 or authenticated=yes");
+        }
+    }
+    return 0;
+}
+
+static int caller_owns(const AipcCaller *who, const Sess *s) { return who->uid == 0 || (unsigned)who->uid == s->uid; }
+
 static int h_sessions(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
 {
     Sess s[USERS_MAX_SESSIONS];
@@ -1053,16 +1311,21 @@ static int h_sessions(void *ctx, const AipcCaller *who, int argc, char **argv, A
         rl(r, "(no active sessions)");
         return 0;
     }
-    rl(r, "%-7s %-14s %-6s %-10s %-8s %s", "ID", "USER", "UID", "TYPE", "LEADER", "STARTED");
+    rl(r, "%-7s %-14s %-6s %-10s %-8s %-8s %-4s %s", "ID", "USER", "UID", "TYPE", "LEADER", "STATE", "VT", "STARTED");
     for (int i = 0; i < n; i++) {
-        char t[40], ld[24];
+        char t[40], ld[24], vt[16];
 
         fmt_utc(s[i].started, t, sizeof(t));
         if (s[i].leader > 0)
             snprintf(ld, sizeof(ld), "%ld", s[i].leader);
         else
             snprintf(ld, sizeof(ld), "-");
-        rl(r, "%-7s %-14s %-6u %-10s %-8s %s", s[i].id, s[i].user, s[i].uid, s[i].type, ld, t);
+        if (s[i].vt > 0)
+            snprintf(vt, sizeof(vt), "%d", s[i].vt);
+        else
+            snprintf(vt, sizeof(vt), "-");
+        rl(r, "%-7s %-14s %-6u %-10s %-8s %-8s %-4s %s", s[i].id, s[i].user, s[i].uid, s[i].type, ld,
+           s[i].locked ? "locked" : s[i].active ? "active" : "online", vt, t);
     }
     return 0;
 }
@@ -1098,6 +1361,10 @@ static int h_session(void *ctx, const AipcCaller *who, int argc, char **argv, Ai
                 rl(r, "leader:  pid %ld (session ends when it exits)", s[i].leader);
             else
                 rl(r, "leader:  none (ends only when closed)");
+            rl(r, "state:   %s%s", s[i].active ? "active" : "online", s[i].locked ? ", locked" : "");
+            rl(r, "authenticated: %s", s[i].authed ? "yes (through the authentication framework)" : "no (bookkeeping record only)");
+            rl(r, "seat:    %s  vt: %d  tty: %s  service: %s", s[i].seat[0] && strcmp(s[i].seat, "-") ? s[i].seat : "-", s[i].vt,
+               s[i].tty[0] && strcmp(s[i].tty, "-") ? s[i].tty : "-", s[i].service[0] && strcmp(s[i].service, "-") ? s[i].service : "-");
             rl(r, "started: %s", t);
             return 0;
         }
@@ -1107,31 +1374,26 @@ static int h_session(void *ctx, const AipcCaller *who, int argc, char **argv, Ai
 static int h_session_open(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
 {
     Users *u = ctx;
-    Sess s[USERS_MAX_SESSIONS];
+    Sess s[USERS_MAX_SESSIONS], ns;
     Db db;
     UserEnt ue;
-    char err[300], dir[300], run[300], path[400], rec[400];
-    long pid = 0;
+    OpenOpts o;
+    char err[300], dir[300], run[300];
     unsigned long long lstart = 0;
     int n, next = 1, lk, rc = 0;
 
     (void)who;
     if (!aperm_valid_username(argv[0]))
         return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid user name");
-    if (strcmp(argv[1], "graphical") != 0 && strcmp(argv[1], "console") != 0 && strcmp(argv[1], "service") != 0)
-        return aipc_fail(r, AIPC_E_INVALID_ARG, "type must be graphical, console or service");
-    if (argc == 3) {
-        char *end;
-
-        if (strncmp(argv[2], "pid=", 4) != 0)
-            return aipc_fail(r, AIPC_E_INVALID_ARG, "expected pid=N");
-        errno = 0;
-        pid = strtol(argv[2] + 4, &end, 10);
-        if (errno || *end || !argv[2][4] || pid < 1 || pid > 4194304)
-            return aipc_fail(r, AIPC_E_INVALID_ARG, "pid must be 1..4194304");
-        if (proc_start(u, pid, &lstart) < 0)
-            return aipc_fail(r, AIPC_E_NOT_FOUND, "no such process: %ld", pid);
-    }
+    if (strcmp(argv[1], "graphical") != 0 && strcmp(argv[1], "console") != 0 && strcmp(argv[1], "service") != 0 &&
+        strcmp(argv[1], "greeter") != 0)
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "type must be graphical, console, service or greeter");
+    if (parse_open_opts(argc, argv, &o, r) != 0)
+        return AIPC_E_INVALID_ARG;
+    if (o.pid && proc_start(u, o.pid, &lstart) < 0)
+        return aipc_fail(r, AIPC_E_NOT_FOUND, "no such process: %ld", o.pid);
+    if (o.vt && strcmp(argv[1], "service") == 0)
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "a service session has no vt");
     lk = lock_db(u, err, sizeof(err));
     if (lk < 0)
         return dberr(r, err);
@@ -1153,6 +1415,10 @@ static int h_session_open(void *ctx, const AipcCaller *who, int argc, char **arg
 
         if (v >= next)
             next = v + 1;
+        if (o.vt && s[i].vt == o.vt && strcmp(s[i].type, "service") != 0) {
+            rc = aipc_fail(r, AIPC_E_BUSY, "vt%d already belongs to session %s", o.vt, s[i].id);
+            goto out;
+        }
     }
     P(run, sizeof(run), u, "/run/aether");
     sess_dir(u, dir, sizeof(dir));
@@ -1161,12 +1427,35 @@ static int h_session_open(void *ctx, const AipcCaller *who, int argc, char **arg
         rc = aipc_fail(r, AIPC_E_FAILED, "%s", err);
         goto out;
     }
-    snprintf(path, sizeof(path), "%s/s%d.session", dir, next);
-    snprintf(rec, sizeof(rec), "USER=%s\nUID=%u\nTYPE=%s\nLEADER=%ld\nLEADER_START=%llu\nSTARTED=%lld\n",
-             ue.name, ue.uid, argv[1], pid, lstart, (long long)time(NULL));
-    if (aperm_write_file_atomic(path, rec, strlen(rec), 0644, (uid_t)-1, (gid_t)-1, err, sizeof(err)) < 0) {
-        rc = aipc_fail(r, AIPC_E_FAILED, "%s", err);
+    if (has_runtime(argv[1]) && ue.uid != 0 && runtime_create(u, ue.uid, ue.gid, err, sizeof(err)) < 0) {
+        rc = aipc_fail(r, AIPC_E_FAILED, "cannot create the runtime directory: %s", err);
         goto out;
+    }
+    memset(&ns, 0, sizeof(ns));
+    snprintf(ns.id, sizeof(ns.id), "s%d", next);
+    snprintf(ns.user, sizeof(ns.user), "%s", ue.name);
+    snprintf(ns.type, sizeof(ns.type), "%s", argv[1]);
+    snprintf(ns.tty, sizeof(ns.tty), "%s", o.tty);
+    snprintf(ns.service, sizeof(ns.service), "%s", o.service);
+    snprintf(ns.seat, sizeof(ns.seat), "%s", o.seat[0] ? o.seat : (o.vt ? "seat0" : ""));
+    ns.uid = ue.uid;
+    ns.gid = ue.gid;
+    ns.leader = o.pid;
+    ns.lstart = lstart;
+    ns.started = (long long)time(NULL);
+    ns.authed = o.authed;
+    ns.vt = o.vt;
+    if (sess_write(u, &ns) < 0) {
+        rc = aipc_fail(r, AIPC_E_FAILED, "cannot write the session record");
+        goto out;
+    }
+    auth_audit(u->root, "SESSION begin id=%s user=%s uid=%u type=%s authenticated=%s vt=%d by_uid=%u", ns.id, ns.user, ns.uid, ns.type,
+               ns.authed ? "yes" : "no", ns.vt, (unsigned)who->uid);
+    if (u->hooks.session_added) {
+        UsersSessInfo si;
+
+        sess_info(&ns, &si);
+        u->hooks.session_added(u->hooks.ud, &si);
     }
     rl(r, "s%d", next);
 out:
@@ -1179,16 +1468,379 @@ static int h_session_close(void *ctx, const AipcCaller *who, int argc, char **ar
 {
     Users *u = ctx;
     char dir[300], path[400];
+    Sess s;
+    int have;
 
     (void)who; (void)argc;
     if (!valid_sid(argv[0]))
         return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid session id");
+    have = sess_find(u, argv[0], &s) == 0;
     sess_dir(u, dir, sizeof(dir));
     snprintf(path, sizeof(path), "%s/%s.session", dir, argv[0]);
     if (unlink(path) < 0)
         return errno == ENOENT ? aipc_fail(r, AIPC_E_NOT_FOUND, "no such session: %s", argv[0])
                                : aipc_fail(r, AIPC_E_FAILED, "cannot close %s: %s", argv[0], strerror(errno));
+    if (have)
+        sess_cleanup(u, &s);
     rl(r, "closed session %s", argv[0]);
+    return 0;
+}
+
+/* ---- session lock / unlock / verify / terminate / activate (P2.3, P2.10) ---- */
+
+static int auth_fail_to_aipc(AipcReply *r, const AuthOutcome *o)
+{
+    switch (o->code) {
+    case AUTH_E_LOCKED:       return aipc_fail(r, AIPC_E_DENIED, "%s", o->msg);
+    case AUTH_E_ACCT_EXPIRED: return aipc_fail(r, AIPC_E_DENIED, "%s", o->msg);
+    case AUTH_E_POLICY:       return aipc_fail(r, AIPC_E_INVALID_ARG, "%s", o->msg);
+    case AUTH_E_SYSTEM:
+    case AUTH_E_CONFIG:       return aipc_fail(r, AIPC_E_FAILED, "%s", o->msg);
+    default:                  return aipc_fail(r, AIPC_E_DENIED, "%s", o->msg[0] ? o->msg : "Authentication failure.");
+    }
+}
+
+/* "key=value" lookup in argv[from..]; the returned pointer points into argv (may hold a secret: never log it). */
+static const char *kv(int argc, char **argv, int from, const char *key)
+{
+    size_t kl = strlen(key);
+
+    for (int i = from; i < argc; i++)
+        if (strncmp(argv[i], key, kl) == 0 && argv[i][kl] == '=')
+            return argv[i] + kl + 1;
+    return NULL;
+}
+
+static void wipe_args(int argc, char **argv, int from)
+{
+    for (int i = from; i < argc; i++)
+        if (strncmp(argv[i], "password=", 9) == 0 || strncmp(argv[i], "old=", 4) == 0)
+            sodium_memzero(argv[i], strlen(argv[i]));
+}
+
+static int h_session_lock(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    Sess s;
+
+    (void)argc;
+    if (!valid_sid(argv[0]))
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid session id");
+    if (sess_find(u, argv[0], &s) < 0)
+        return aipc_fail(r, AIPC_E_NOT_FOUND, "no such session: %s", argv[0]);
+    if (!caller_owns(who, &s))
+        return aipc_fail(r, AIPC_E_DENIED, "not your session");
+    if (strcmp(s.type, "service") == 0)
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "a service session cannot be locked");
+    s.locked = 1;
+    if (sess_write(u, &s) < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "cannot update the session record");
+    auth_audit(u->root, "SESSION lock id=%s user=%s by_uid=%u", s.id, s.user, (unsigned)who->uid);
+    if (u->hooks.session_changed) {
+        UsersSessInfo si;
+
+        sess_info(&s, &si);
+        u->hooks.session_changed(u->hooks.ud, &si);
+    }
+    rl(r, "locked session %s", s.id);
+    return 0;
+}
+
+static int h_session_unlock(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    Sess s;
+    const char *pw = kv(argc, argv, 1, "password");
+    int force = kv(argc, argv, 1, "force") && strcmp(kv(argc, argv, 1, "force"), "yes") == 0;
+
+    if (!valid_sid(argv[0]))
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid session id");
+    if (sess_find(u, argv[0], &s) < 0)
+        return aipc_fail(r, AIPC_E_NOT_FOUND, "no such session: %s", argv[0]);
+    if (!caller_owns(who, &s))
+        return aipc_fail(r, AIPC_E_DENIED, "not your session");
+    if (force) {
+        if (who->uid != 0)
+            return aipc_fail(r, AIPC_E_DENIED, "only root may unlock without a password");
+        auth_audit(u->root, "SESSION unlock id=%s user=%s method=root-force by_uid=0", s.id, s.user);
+    } else {
+        AuthRequest rq = { u->root, "screenlock", s.user, NULL, "sessiond", 0 };
+        char who_s[16];
+        AuthOutcome ao;
+        AuthResult ar;
+
+        if (!pw)
+            return aipc_fail(r, AIPC_E_INVALID_ARG, "password=... required (or force=yes as root)");
+        snprintf(who_s, sizeof(who_s), "uid%u", (unsigned)who->uid);
+        rq.ruser = who_s;
+        ar = auth_authenticate(&rq, pw, &ao);
+        wipe_args(argc, argv, 1);
+        if (ar != AUTH_OK && ar != AUTH_E_PW_EXPIRED) {
+            auth_audit(u->root, "SESSION unlock-refused id=%s user=%s result=%s by_uid=%u", s.id, s.user, auth_result_name(ar), (unsigned)who->uid);
+            return auth_fail_to_aipc(r, &ao);
+        }
+        auth_audit(u->root, "SESSION unlock id=%s user=%s method=password by_uid=%u", s.id, s.user, (unsigned)who->uid);
+    }
+    s.locked = 0;
+    if (sess_write(u, &s) < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "cannot update the session record");
+    if (u->hooks.session_changed) {
+        UsersSessInfo si;
+
+        sess_info(&s, &si);
+        u->hooks.session_changed(u->hooks.ud, &si);
+    }
+    rl(r, "unlocked session %s", s.id);
+    return 0;
+}
+
+static int h_session_verify(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    Sess s;
+    const char *pw = kv(argc, argv, 1, "password");
+    AuthRequest rq;
+    AuthOutcome ao;
+    AuthResult ar;
+    char who_s[16];
+
+    if (!valid_sid(argv[0]))
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid session id");
+    if (!pw)
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "password=... required");
+    if (sess_find(u, argv[0], &s) < 0)
+        return aipc_fail(r, AIPC_E_NOT_FOUND, "no such session: %s", argv[0]);
+    if (!caller_owns(who, &s))
+        return aipc_fail(r, AIPC_E_DENIED, "not your session");
+    snprintf(who_s, sizeof(who_s), "uid%u", (unsigned)who->uid);
+    rq = (AuthRequest){ u->root, "sessiond", s.user, who_s, "sessiond", 0 };
+    ar = auth_authenticate(&rq, pw, &ao);
+    wipe_args(argc, argv, 1);
+    if (ar != AUTH_OK && ar != AUTH_E_PW_EXPIRED)
+        return auth_fail_to_aipc(r, &ao);
+    rl(r, "verified %s", s.user);
+    return 0;
+}
+
+static void signal_leader(Users *u, const Sess *s, int sig)
+{
+    unsigned long long st;
+
+    if (u->root[0] || s->leader < 2)
+        return;                                   /* fake roots never signal real processes */
+    if (proc_start(u, s->leader, &st) < 0 || st != s->lstart)
+        return;                                   /* pid reuse: not our process */
+    kill((pid_t)-s->leader, sig);                 /* its process group, when it leads one (harmless otherwise) */
+    kill((pid_t)s->leader, sig);
+}
+
+static int h_session_terminate(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    Sess s;
+    char dir[300], path[400];
+
+    (void)argc;
+    if (!valid_sid(argv[0]))
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid session id");
+    if (sess_find(u, argv[0], &s) < 0)
+        return aipc_fail(r, AIPC_E_NOT_FOUND, "no such session: %s", argv[0]);
+    if (!caller_owns(who, &s))
+        return aipc_fail(r, AIPC_E_DENIED, "not your session");
+    auth_audit(u->root, "SESSION terminate id=%s user=%s by_uid=%u", s.id, s.user, (unsigned)who->uid);
+    signal_leader(u, &s, SIGTERM);
+    u->spare_pid = (long)who->pid;                    /* the process asking is not swept: it must live to read the reply */
+    if (s.leader > 1 && !u->root[0] && u->nkill < KILL_PENDING_MAX) {
+        u->kill_pending[u->nkill].uid = 0;
+        u->kill_pending[u->nkill].pid = s.leader;
+        u->kill_pending[u->nkill].lstart = s.lstart;
+        u->kill_pending[u->nkill].deadline = time(NULL) + 3;
+        u->nkill++;
+    }
+    sess_dir(u, dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%s/%s.session", dir, s.id);
+    unlink(path);
+    sess_cleanup(u, &s);
+    u->spare_pid = 0;
+    rl(r, "terminated session %s", s.id);
+    return 0;
+}
+
+static int h_session_activate(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    Sess s;
+    char err[160] = "";
+
+    (void)who; (void)argc;
+    if (!valid_sid(argv[0]))
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid session id");
+    if (sess_find(u, argv[0], &s) < 0)
+        return aipc_fail(r, AIPC_E_NOT_FOUND, "no such session: %s", argv[0]);
+    if (!u->hooks.session_activate)
+        return aipc_fail(r, AIPC_E_FAILED, "no seat is attached to this daemon");
+    if (u->hooks.session_activate(u->hooks.ud, s.id, err, sizeof(err)) < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "%s", err[0] ? err : "activation failed");
+    rl(r, "activated session %s", s.id);
+    return 0;
+}
+
+/* ---- password management (P2.2): the framework hashes and writes; this decides WHO may ask ---- */
+
+static int h_user_passwd(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    Db db;
+    UserEnt ue;
+    char err[300], who_s[16];
+    const char *newpw = kv(argc, argv, 1, "password"), *old = kv(argc, argv, 1, "old");
+    AuthRequest rq;
+    AuthOutcome ao;
+    AuthResult ar;
+    int admin;
+
+    if (!aperm_valid_username(argv[0]))
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid user name");
+    if (!newpw)
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "password=NEW required");
+    if (db_load(u, &db, err, sizeof(err)) < 0)
+        return dberr(r, err);
+    if (user_by_name(&db, argv[0], &ue) < 0) {
+        db_free(&db);
+        return aipc_fail(r, AIPC_E_NOT_FOUND, "no such user: %s", argv[0]);
+    }
+    db_free(&db);
+    admin = who->uid == 0;
+    if (!admin && (unsigned)who->uid != ue.uid) {
+        auth_audit(u->root, "PASSWD refused user=%s by_uid=%u reason=not-owner-not-root", ue.name, (unsigned)who->uid);
+        wipe_args(argc, argv, 1);
+        return aipc_fail(r, AIPC_E_DENIED, "you may only change your own password");
+    }
+    if (!admin && !old) {
+        wipe_args(argc, argv, 1);
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "old=CURRENT required to change your own password");
+    }
+    snprintf(who_s, sizeof(who_s), "uid%u", (unsigned)who->uid);
+    rq = (AuthRequest){ u->root, "passwd", ue.name, who_s, "sessiond", 0 };
+    ar = auth_chauthtok(&rq, admin ? NULL : old, newpw, &ao);
+    wipe_args(argc, argv, 1);
+    if (ar != AUTH_OK) {
+        auth_audit(u->root, "PASSWD failed user=%s by_uid=%u result=%s", ue.name, (unsigned)who->uid, auth_result_name(ar));
+        return auth_fail_to_aipc(r, &ao);
+    }
+    auth_audit(u->root, "PASSWD %s user=%s by_uid=%u", admin ? "reset" : "change", ue.name, (unsigned)who->uid);
+    rl(r, "password updated for %s", ue.name);
+    return 0;
+}
+
+static int user_exists(Users *u, const char *name, AipcReply *r)
+{
+    Db db;
+    UserEnt ue;
+    char err[300];
+    int rc;
+
+    if (!aperm_valid_username(name))
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "invalid user name");
+    if (db_load(u, &db, err, sizeof(err)) < 0)
+        return dberr(r, err);
+    rc = user_by_name(&db, name, &ue) < 0 ? aipc_fail(r, AIPC_E_NOT_FOUND, "no such user: %s", name) : 0;
+    db_free(&db);
+    return rc;
+}
+
+static int h_user_lock_unlock(Users *u, const AipcCaller *who, char **argv, AipcReply *r, int lock)
+{
+    char err[200];
+    int rc = user_exists(u, argv[0], r);
+
+    if (rc)
+        return rc;
+    if (auth_lock_account(u->root, argv[0], lock, err, sizeof(err)) < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "%s", err);
+    auth_audit(u->root, "ACCOUNT %s user=%s by_uid=%u", lock ? "lock" : "unlock", argv[0], (unsigned)who->uid);
+    rl(r, "%s %s", lock ? "locked" : "unlocked", argv[0]);
+    return 0;
+}
+
+static int h_user_lock(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r) { (void)argc; return h_user_lock_unlock(ctx, who, argv, r, 1); }
+static int h_user_unlock(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r) { (void)argc; return h_user_lock_unlock(ctx, who, argv, r, 0); }
+
+static int h_user_aging(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    long v[5] = { -2, -2, -2, -2, -2 };           /* min max warn inactive expire */
+    static const char *const key[5] = { "min", "max", "warn", "inactive", "expire" };
+    char err[200];
+    int rc = user_exists(u, argv[0], r), any = 0;
+
+    if (rc)
+        return rc;
+    for (int i = 1; i < argc; i++) {
+        int k, matched = 0;
+
+        for (k = 0; k < 5; k++) {
+            size_t kl = strlen(key[k]);
+
+            if (strncmp(argv[i], key[k], kl) == 0 && argv[i][kl] == '=') {
+                const char *val = argv[i] + kl + 1;
+                char *end;
+
+                matched = 1;
+                if (strcmp(val, "never") == 0) {
+                    v[k] = -1;
+                } else {
+                    v[k] = strtol(val, &end, 10);
+                    if (*end || !*val || v[k] < 0 || v[k] > 99999)
+                        return aipc_fail(r, AIPC_E_INVALID_ARG, "%s must be 0..99999 or never", key[k]);
+                }
+                any = 1;
+            }
+        }
+        if (!matched)
+            return aipc_fail(r, AIPC_E_INVALID_ARG, "expected min=, max=, warn=, inactive= or expire= (days; 'never' clears)");
+    }
+    if (!any)
+        return aipc_fail(r, AIPC_E_INVALID_ARG, "nothing to change");
+    if (auth_set_aging(u->root, argv[0], v[0], v[1], v[2], v[3], v[4], err, sizeof(err)) < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "%s", err);
+    auth_audit(u->root, "ACCOUNT aging user=%s by_uid=%u", argv[0], (unsigned)who->uid);
+    rl(r, "aging updated for %s", argv[0]);
+    return 0;
+}
+
+static int h_user_force_change(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    ShadowEnt e;
+    char err[200];
+    int rc = user_exists(u, argv[0], r);
+
+    (void)argc;
+    if (rc)
+        return rc;
+    if (shadow_get(u->root, argv[0], &e) != 0)
+        return aipc_fail(r, AIPC_E_FAILED, "no shadow entry for %s", argv[0]);
+    e.lastchg = 0;                                /* shadow(5): the password must be changed at next login */
+    if (shadow_put(u->root, &e, err, sizeof(err)) < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "%s", err);
+    auth_audit(u->root, "ACCOUNT expire-password user=%s by_uid=%u", argv[0], (unsigned)who->uid);
+    rl(r, "%s must change the password at next login", argv[0]);
+    return 0;
+}
+
+static int h_user_failreset(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    Users *u = ctx;
+    int rc = user_exists(u, argv[0], r);
+
+    (void)argc;
+    if (rc)
+        return rc;
+    if (auth_faillock_reset(u->root, argv[0]) < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "cannot reset the failure counter");
+    auth_audit(u->root, "ACCOUNT failures-reset user=%s by_uid=%u", argv[0], (unsigned)who->uid);
+    rl(r, "failure counter cleared for %s", argv[0]);
     return 0;
 }
 
@@ -1209,12 +1861,12 @@ static int h_status(void *ctx, const AipcCaller *who, int argc, char **argv, Aip
         if (users_parse_passwd_line(db.pw.v[i], &ue) == 0) {
             if (ue.uid >= USERS_UID_MIN && ue.uid <= USERS_UID_MAX) reg++; else sys++;
             shadow_state(&db, ue.name, st, sizeof(st));
-            if (strcmp(st, "locked") == 0) locked++; else other++;
+            if (strncmp(st, "locked", 6) == 0) locked++; else other++;
         }
     rl(r, "accounts: %d (%d regular, %d system); groups: %d", reg + sys, reg, sys, db.gr.n);
     rl(r, "locked accounts: %d; others (no shadow entry or externally managed): %d", locked, other);
     rl(r, "sessions: %d active", sess_load(u, s, USERS_MAX_SESSIONS));
-    rl(r, "password authentication: not provided by Aether (accounts created by Aether are locked)");
+    rl(r, "password authentication: Argon2id (libsodium) through the Aether authentication framework (docs/authentication.md)");
     db_free(&db);
     return rl_ok(r) ? 0 : AIPC_E_TOO_LARGE;
 }
@@ -1237,15 +1889,95 @@ Users *users_new(const char *root)
 
 void users_free(Users *u) { free(u); }
 
+void users_set_hooks(Users *u, const UsersHooks *h) { u->hooks = *h; }
+
 void users_tick(Users *u)
 {
     Sess s[USERS_MAX_SESSIONS];
     time_t now = time(NULL);
 
+    for (int i = 0; i < u->nkill;) {                 /* SIGKILL for what ignored SIGTERM */
+        if (now >= u->kill_pending[i].deadline) {
+            if (u->kill_pending[i].uid)
+                kill_uid_procs(u, u->kill_pending[i].uid, SIGKILL);
+            if (u->kill_pending[i].pid > 1) {
+                unsigned long long st;
+
+                if (proc_start(u, u->kill_pending[i].pid, &st) == 0 && st == u->kill_pending[i].lstart) {
+                    kill((pid_t)-u->kill_pending[i].pid, SIGKILL);
+                    kill((pid_t)u->kill_pending[i].pid, SIGKILL);
+                }
+            }
+            u->kill_pending[i] = u->kill_pending[--u->nkill];
+        } else {
+            i++;
+        }
+    }
     if (now - u->last_prune < 5)
         return;
     u->last_prune = now;
-    (void)sess_load(u, s, USERS_MAX_SESSIONS);       /* loading removes records of exited leaders */
+    (void)sess_load(u, s, USERS_MAX_SESSIONS);       /* loading removes records of exited leaders (and cleans up after them) */
+}
+
+int users_session_list(Users *u, UsersSessInfo *out, int max)
+{
+    Sess s[USERS_MAX_SESSIONS];
+    int n = sess_load(u, s, USERS_MAX_SESSIONS);
+
+    if (n > max)
+        n = max;
+    for (int i = 0; i < n; i++)
+        sess_info(&s[i], &out[i]);
+    return n;
+}
+
+static long ppid_of(const Users *u, long pid)
+{
+    char p[320], *txt, *cp;
+    long pp = -1;
+
+    snprintf(p, sizeof(p), "%s/proc/%ld/stat", u->root, pid);
+    txt = proc_read(p);
+    if (!txt)
+        return -1;
+    cp = strrchr(txt, ')');
+    if (cp && sscanf(cp + 1, " %*c %ld", &pp) != 1)
+        pp = -1;
+    free(txt);
+    return pp;
+}
+
+int users_session_of_pid(Users *u, long pid, UsersSessInfo *out)
+{
+    Sess s[USERS_MAX_SESSIONS];
+    int n = sess_load(u, s, USERS_MAX_SESSIONS);
+
+    for (int hop = 0; hop < 64 && pid > 1; hop++) {
+        for (int i = 0; i < n; i++)
+            if (s[i].leader == pid) {
+                sess_info(&s[i], out);
+                return 0;
+            }
+        pid = ppid_of(u, pid);
+    }
+    return -1;
+}
+
+int users_mark_active(Users *u, const char *id)
+{
+    Sess s[USERS_MAX_SESSIONS];
+    int n = sess_load(u, s, USERS_MAX_SESSIONS), rc = 0;
+
+    for (int i = 0; i < n; i++) {
+        int want = id && strcmp(s[i].id, id) == 0;
+
+        if (s[i].active != want) {
+            s[i].active = want;
+            if (sess_write(u, &s[i]) < 0)
+                rc = -1;
+        }
+    }
+    return rc;
 }
 
 static const AipcMethod kMethods[] = {
@@ -1262,8 +1994,19 @@ static const AipcMethod kMethods[] = {
     { "group-delete",  AIPC_ACL_ROOT, 2, 2, h_group_delete,  "group-delete NAME confirm=yes" },
     { "group-add",     AIPC_ACL_ROOT, 2, 2, h_group_add,     "group-add USER GROUP" },
     { "group-remove",  AIPC_ACL_ROOT, 2, 2, h_group_remove,  "group-remove USER GROUP" },
-    { "session-open",  AIPC_ACL_ROOT, 2, 3, h_session_open,  "session-open USER TYPE [pid=N]: prints the new id" },
+    { "session-open",  AIPC_ACL_ROOT, 2, 8, h_session_open,  "session-open USER TYPE [pid=N] [vt=N] [tty=T] [service=S] [authenticated=yes]: prints the new id" },
     { "session-close", AIPC_ACL_ROOT, 1, 1, h_session_close, "session-close ID" },
+    { "session-lock",      AIPC_ACL_ANY,  1, 1, h_session_lock,      "session-lock ID: lock your session (the lock screen then asks for the password)" },
+    { "session-unlock",    AIPC_ACL_ANY,  2, 3, h_session_unlock,    "session-unlock ID password=PW | force=yes (root): authenticates through the framework" },
+    { "session-verify",    AIPC_ACL_ANY,  2, 2, h_session_verify,    "session-verify ID password=PW: re-authenticate the owner of a session" },
+    { "session-terminate", AIPC_ACL_ANY,  1, 1, h_session_terminate, "session-terminate ID: owner or root; ends the leader and cleans the session's resources" },
+    { "session-activate",  AIPC_ACL_ROOT, 1, 1, h_session_activate,  "session-activate ID: make it the active session of its seat" },
+    { "user-passwd",       AIPC_ACL_ANY,  2, 3, h_user_passwd,       "user-passwd NAME password=NEW [old=CURRENT]: root resets; a user changes only their own with old=" },
+    { "user-lock",         AIPC_ACL_ROOT, 1, 1, h_user_lock,         "user-lock NAME: disable password login (keeps the hash)" },
+    { "user-unlock",       AIPC_ACL_ROOT, 1, 1, h_user_unlock,       "user-unlock NAME" },
+    { "user-aging",        AIPC_ACL_ROOT, 2, 6, h_user_aging,        "user-aging NAME [min=D] [max=D] [warn=D] [inactive=D] [expire=DAY] ('never' clears)" },
+    { "user-expire",       AIPC_ACL_ROOT, 1, 1, h_user_force_change, "user-expire NAME: force a password change at the next login" },
+    { "user-failreset",    AIPC_ACL_ROOT, 1, 1, h_user_failreset,    "user-failreset NAME: clear the failed-login counter" },
 };
 
 static const AipcService kService = { "sessiond", kMethods, sizeof(kMethods) / sizeof(kMethods[0]), 0 };

@@ -32,7 +32,8 @@ esac
 
 for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aether" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
          "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-net" "$BIN/aether-pm" \
-         "$BIN/aether-sessiond" "$BIN/aether-netd" "$BIN/aether-stored"; do
+         "$BIN/aether-sessiond" "$BIN/aether-netd" "$BIN/aether-stored" \
+         "$BIN/aether-getty" "$BIN/aether-login" "$BIN/aether-priv"; do
     [[ -x "$f" ]] || { echo "missing $f (run 'make' / 'make busybox')" >&2; exit 1; }
 done
 compgen -G "$SERVICES_DIR/*.conf" >/dev/null \
@@ -113,6 +114,29 @@ for t in e2fsck mke2fs sfdisk mkswap mkfs.fat; do
     else echo "note: $t not in the image (run 'make storage-tools'); aether storage fsck/partition/mkfs will report it missing" >&2; fi
 done
 install -m 0755 "$PROJECT/config/aether-svcd-start" "$ROOT/bin/aether-svcd-start"
+# --- Phase 2: authentication and privilege (docs/authentication.md, docs/privilege.md, docs/login.md) -------------------
+install -m 0755 "$BIN/aether-getty" "$ROOT/bin/aether-getty"
+install -m 0755 "$BIN/aether-login" "$ROOT/bin/aether-login"
+install -m 0755 "$PROJECT/config/aether-console-hold" "$ROOT/bin/aether-console-hold"
+# aether-priv (sudo/su/doas) is the ONLY setuid-root program in the base system. The image packer keeps the mode bits and
+# makes every file root-owned; the package manager still refuses setuid in packages.
+install -m 4755 "$BIN/aether-priv"  "$ROOT/bin/aether-priv"
+for n in sudo su doas; do ln -s aether-priv "$ROOT/bin/$n"; done
+mkdir -p "$ROOT/etc/aether/auth.d" "$ROOT/var/lib/aether/faillock" "$ROOT/var/log/aether" "$ROOT/var/lib/aether/greeter"
+chmod 0755 "$ROOT/etc/aether/auth.d" "$ROOT/var/lib/aether/greeter"; chmod 0700 "$ROOT/var/lib/aether/faillock"
+install -m 0644 "$PROJECT"/config/auth.d/* "$ROOT/etc/aether/auth.d/"
+install -m 0644 "$PROJECT/config/priv.conf" "$ROOT/etc/aether/priv.conf"
+# Base accounts. Appended only if missing (the COMPAT block below may have rewritten the files). No password is set for
+# anyone: every account is locked until `aether user passwd NAME` (or the build-time variables below, for dev/test images).
+ensure_line() { grep -q "^$2:" "$1" 2>/dev/null || printf '%s\n' "$3" >> "$1"; }
+ensure_accounts() {
+    ensure_line "$ROOT/etc/passwd" aether-greeter 'aether-greeter:x:901:901:Aether greeter (unprivileged):/var/lib/aether/greeter:/bin/false'
+    ensure_line "$ROOT/etc/group" wheel 'wheel:x:10:'
+    ensure_line "$ROOT/etc/group" video 'video:x:44:'
+    ensure_line "$ROOT/etc/group" audio 'audio:x:29:'
+    ensure_line "$ROOT/etc/group" input 'input:x:101:'
+    ensure_line "$ROOT/etc/group" aether-greeter 'aether-greeter:x:901:'
+}
 mkdir -p "$ROOT/etc/aether/mounts.d" "$ROOT/var/lib/aether/ass/registry" "$ROOT/usr/lib/aether/services" \
          "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"
 chmod 0755 "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"
@@ -163,13 +187,36 @@ if [[ "${COMPAT:-0}" == 1 ]]; then
     rm -f "$ROOT/var/lib/aether/pm/state/"*.ts
 fi
 
+ensure_accounts
+# Dev/test images only: set passwords at build time through the real tool (Argon2id), never by writing hashes by hand.
+if [[ -n "${AETHER_ROOT_PASSWORD:-}" ]]; then
+    printf '%s\n' "$AETHER_ROOT_PASSWORD" | "$BIN/aether" --root "$ROOT" user passwd root --stdin >/dev/null \
+        || { echo "cannot set the root password" >&2; exit 1; }
+fi
+if [[ -n "${AETHER_FIRST_USER:-}" ]]; then
+    "$BIN/aether" --root "$ROOT" user create "$AETHER_FIRST_USER" >/dev/null || { echo "cannot create $AETHER_FIRST_USER" >&2; exit 1; }
+    "$BIN/aether" --root "$ROOT" group add "$AETHER_FIRST_USER" wheel >/dev/null || { echo "cannot add to wheel" >&2; exit 1; }
+    [[ -n "${AETHER_FIRST_USER_PASSWORD:-}" ]] && { printf '%s\n' "$AETHER_FIRST_USER_PASSWORD" | "$BIN/aether" --root "$ROOT" user passwd "$AETHER_FIRST_USER" --stdin >/dev/null || { echo "cannot set the password" >&2; exit 1; }; }
+fi
+
 # --- optional graphical session (GUI=1) -----------------------------------------------
 # Installs the Aether compositor/shell/settings/notify binaries, desktop app metadata, the staged kernel
 # modules (tools/stage-gui-modules.sh) and a 'session' service. Independent of the package manager.
 if [[ "${GUI:-0}" == 1 ]]; then
-    for b in aether-compositor aether-shell aether-settings aether-notify aether-terminal aether-files; do install -m 0755 "$BIN/$b" "$ROOT/bin/$b"; done
-    install -m 0755 "$PROJECT/config/gui/aether-session" "$ROOT/bin/aether-session"
-    install -m 0644 "$PROJECT/config/gui/session.conf" "$ROOT/etc/aether/services/session.conf"
+    for b in aether-compositor aether-shell aether-settings aether-notify aether-terminal aether-files aether-greeter aether-dm; do install -m 0755 "$BIN/$b" "$ROOT/bin/$b"; done
+    ln -s aether-greeter "$ROOT/bin/aether-lock"
+    if [[ "${GUI_LEGACY_ROOT:-0}" == 1 ]]; then
+        # Phase 1 behaviour, kept ONLY so the existing unattended QEMU desktop tests (which cannot type a password) still run:
+        # the compositor and desktop run as ROOT. Not a supported configuration; never the default (docs/greeter.md).
+        echo "WARNING: GUI_LEGACY_ROOT=1: this image runs the desktop as root (test-only)" >&2
+        install -m 0755 "$PROJECT/config/gui/aether-session" "$ROOT/bin/aether-session"
+        install -m 0644 "$PROJECT/config/gui/session.conf" "$ROOT/etc/aether/services/session.conf"
+    else
+        mkdir -p "$ROOT/usr/lib/aether" "$ROOT/run/user"
+        install -m 0755 "$PROJECT/config/gui/dm-start"    "$ROOT/usr/lib/aether/dm-start"
+        install -m 0755 "$PROJECT/config/gui/session-run" "$ROOT/usr/lib/aether/session-run"
+        install -m 0644 "$PROJECT/config/gui/dm.service"  "$ROOT/etc/aether/ass/services/dm.service"
+    fi
     # The desktop is part of the graphical boot target: select it for this image (boot.conf TARGET).
     "$BIN/aether" --root "$ROOT" config set boot.target graphical >/dev/null \
         || { echo "cannot select the graphical boot target" >&2; exit 1; }

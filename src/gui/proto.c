@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "proto.h"
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -28,4 +30,13 @@ int proto_recv(int fd, Msg *m, int *recvfd)
         if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) { int f; memcpy(&f, CMSG_DATA(c), sizeof f); if (recvfd && *recvfd < 0) *recvfd = f; else close(f); }   /* keep the first fd, close extras */
     if (r != (ssize_t)sizeof *m || (mh.msg_flags & MSG_TRUNC)) { if (recvfd && *recvfd >= 0) { close(*recvfd); *recvfd = -1; } errno = EPROTO; return -1; }
     m->text[sizeof m->text - 1] = 0; return 1;
+}
+
+const char *proto_display_path(char *buf, size_t sz)
+{
+    const char *e = getenv("AETHER_DISPLAY"), *x = getenv("XDG_RUNTIME_DIR");
+    if (e && *e) { snprintf(buf, sz, "%s", e); return buf; }
+    if (x && x[0] == '/' && !strstr(x, "..") && strlen(x) < 100) { snprintf(buf, sz, "%s/aether-display.sock", x); return buf; }
+    snprintf(buf, sz, "%s", AETHER_DISPLAY_SOCK);
+    return buf;
 }

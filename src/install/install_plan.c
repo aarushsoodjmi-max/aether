@@ -234,7 +234,7 @@ int install_check_sfdisk(const char *dump, const InstallPlan *p, char *err, size
     snprintf(copy, sizeof(copy), "%s", dump);
     if (!strstr(dump, "label: gpt")) { errf(err, errsz, "sfdisk -d does not report a GPT label"); return -1; }
     for (line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
-        if (strstr(line, "start=") && strstr(line, "type="))
+        if (line[strspn(line, " \t")] != '#' && strstr(line, "start=") && strstr(line, "type="))
             found++;
     if (found != p->n) { errf(err, errsz, "sfdisk -d lists %d partitions, the plan has %d", found, p->n); return -1; }
     snprintf(copy, sizeof(copy), "%s", dump);
@@ -243,7 +243,7 @@ int install_check_sfdisk(const char *dump, const InstallPlan *p, char *err, size
 
         save = NULL;
         for (line = strtok_r(i ? copy : copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-            if (!strstr(line, "start=") || !strstr(line, "type="))
+            if (line[strspn(line, " \t")] == '#' || !strstr(line, "start=") || !strstr(line, "type="))
                 continue;
             if (++seen == p->part[i].number) {
                 if (!lower_guid_in(line, p->part[i].guid)) {
@@ -268,9 +268,18 @@ int install_check_dumpe2fs(const char *text, const char *uuid, char *err, size_t
     u += strlen("Filesystem UUID:");
     while (*u == ' ' || *u == '\t') u++;
     if (strncmp(u, want, strlen(want)) != 0) { errf(err, errsz, "dumpe2fs: UUID differs from the one in fstab"); return -1; }
-    if (!strstr(text, "Filesystem state:") || !strstr(strstr(text, "Filesystem state:"), "clean")) {
-        errf(err, errsz, "dumpe2fs: the filesystem is not marked clean");
-        return -1;
+    {
+        const char *st = strstr(text, "Filesystem state:");
+
+        if (st) {
+            st += strlen("Filesystem state:");
+            st += strspn(st, " \t");
+        }
+        /* the state must BE "clean": "not clean" contains the word too */
+        if (!st || strncmp(st, "clean", 5) != 0 || (st[5] != '\n' && st[5] != '\0' && st[5] != '\r' && st[5] != ' ')) {
+            errf(err, errsz, "dumpe2fs: the filesystem is not marked clean");
+            return -1;
+        }
     }
     return 0;
 }

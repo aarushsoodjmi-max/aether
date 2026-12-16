@@ -125,8 +125,9 @@ static void clamp_window(Wm *w, Win *x)
 
 uint32_t wm_add_window(Wm *w, int client, int kind, int cw, int ch, int px, int py, const char *title, uint32_t *buf, size_t bufsize)
 {
-    if (kind < WK_NORMAL || kind > WK_DESKTOP || cw < 1 || ch < 1 || cw > AETHER_MAX_WIN_W || ch > AETHER_MAX_WIN_H) return 0;
+    if (kind < WK_NORMAL || kind > WK_LOCK || cw < 1 || ch < 1 || cw > AETHER_MAX_WIN_W || ch > AETHER_MAX_WIN_H) return 0;
     if (bufsize < (size_t)cw * (size_t)ch * 4) return 0;
+    if (kind == WK_LOCK && w->lock_win) return 0;                                       /* one lock surface at a time: a second client cannot replace the first */
     int slot = -1; for (int i = 0; i < WM_MAX_WINDOWS; i++) if (!w->wins[i].used) { slot = i; break; }
     if (slot < 0) return 0;
     Win *x = &w->wins[slot]; memset(x, 0, sizeof *x);
@@ -138,6 +139,7 @@ uint32_t wm_add_window(Wm *w, int client, int kind, int cw, int ch, int px, int 
     case WK_DESKTOP: x->x = 0; x->y = PANEL_HEIGHT; break;
     case WK_NOTIFY: x->x = w->sw - cw - TH_S4; x->y = PANEL_HEIGHT + TH_S3; (void)nnotify; break;
     case WK_POPUP: x->x = px; x->y = py; break;
+    case WK_LOCK: x->x = 0; x->y = 0; break;
     default: x->x = 40 + (nnormal % 8) * 28; x->y = PANEL_HEIGHT + WM_TITLE_H + 16 + (nnormal % 8) * 28; break;
     }
     if (kind != WK_DESKTOP) {
@@ -148,6 +150,11 @@ uint32_t wm_add_window(Wm *w, int client, int kind, int cw, int ch, int px, int 
     }
     if (kind == WK_NOTIFY) { x->y = 1 << 20; restack_notify(w); }                       /* appended below the existing ones */
     if (kind == WK_NORMAL) { z_raise(w, slot); set_focus(w, x); tasks(w); }
+    if (kind == WK_LOCK) {                                                              /* engage: every interaction in progress ends, popups close, input is the lock surface's alone */
+        w->locked = 1; w->lock_win = (int)x->id; w->drag = w->grab = w->rsz = w->hover = 0; w->btn_mask = 0; w->press_btn = w->press_win = 0; w->hot_win = w->hot_btn = 0;
+        for (int i = 0; i < WM_MAX_WINDOWS; i++) if (w->wins[i].used && w->wins[i].kind == WK_POPUP) send(w, &w->wins[i], E_CLOSE, 0, 0, 0, 0);
+        w->focus = (int)x->id; w->cursor_dirty = 1; w->super_down = w->super_used = 0;
+    }
     send(w, x, E_CONFIGURE, x->x, x->y, x->w, x->h); w->dirty = 1; return x->id;
 }
 void wm_set_flags(Wm *w, uint32_t id, int flags)
@@ -165,11 +172,18 @@ void wm_set_opacity(Wm *w, uint32_t id, int alpha) { Win *x = wm_find(w, id); if
 void wm_remove_window(Wm *w, uint32_t id)
 {
     Win *x = wm_find(w, id); if (!x) return; int idx = idx_of(w, x), normal = x->kind == WK_NORMAL, kind_notify = x->kind == WK_NOTIFY;
+    if (x->kind == WK_LOCK) { w->lock_win = 0; w->focus = 0; w->btn_mask = 0; w->grab = w->hover = 0; }   /* the surface goes; `locked` stays until wm_unlock(): a crashed locker must not unlock the screen */
     cancel_interaction(w, id);
     if (w->hover == (int)id) w->hover = 0;
     z_remove(w, idx); int wasfocus = w->focus == (int)id; memset(x, 0, sizeof *x); if (wasfocus) { w->focus = 0; focus_top(w); } w->dirty = 1;
     if (normal) tasks(w);
     if (kind_notify) restack_notify(w);
+}
+static Win *update_hover(Wm *w);
+void wm_unlock(Wm *w)
+{
+    if (!w->locked || w->lock_win) return;                       /* only after the lock surface is gone, and only if locked */
+    w->locked = 0; w->btn_mask = 0; focus_top(w); w->dirty = 1; w->cursor_dirty = 1; update_hover(w); tasks(w);
 }
 int wm_remove_client(Wm *w, int client, void (*unmap)(uint32_t *, size_t))
 {
@@ -273,6 +287,7 @@ int wm_replace_buffer(Wm *w, uint32_t id, int nw, int nh, uint32_t *buf, size_t 
 }
 void wm_task_activate(Wm *w, uint32_t id)
 {
+    if (w->locked) return;
     Win *x = wm_find(w, id); if (!x || x->kind != WK_NORMAL) return;
     if (x->minimized) { x->minimized = 0; z_raise(w, idx_of(w, x)); w->focus = 0; set_focus(w, x); w->dirty = 1; tasks(w); }
     else if (w->focus == (int)id && x->ws == w->ws) minimize(w, x);
@@ -280,12 +295,14 @@ void wm_task_activate(Wm *w, uint32_t id)
 }
 void wm_task_raise(Wm *w, uint32_t id)
 {
+    if (w->locked) return;
     Win *x = wm_find(w, id); if (!x || x->kind != WK_NORMAL || x->ws != w->ws) return;
     if (x->minimized) { x->minimized = 0; z_raise(w, idx_of(w, x)); w->focus = 0; set_focus(w, x); w->dirty = 1; tasks(w); }
     else { z_raise(w, idx_of(w, x)); set_focus(w, x); w->dirty = 1; }
 }
 void wm_task_close(Wm *w, uint32_t id)
 {
+    if (w->locked) return;
     Win *x = wm_find(w, id); if (!x || x->kind != WK_NORMAL) return;
     send(w, x, E_CLOSE, 0, 0, 0, 0);
 }
@@ -362,6 +379,7 @@ void wm_pointer_to(Wm *w, int x, int y)
 {
     w->ptr_x = th_clamp(x, 0, w->sw - 1); w->ptr_y = th_clamp(y, 0, w->sh - 1);
     w->cursor_dirty = 1;
+    if (w->locked) { Win *L = wm_find(w, (uint32_t)w->lock_win); if (L) pointer_event(w, L, 0, 0, 0); return; }   /* locked: only the lock surface sees the pointer */
     if (w->drag) {
         Win *x2 = wm_find(w, (uint32_t)w->drag);
         if (x2) {
@@ -395,6 +413,7 @@ static int click_count(Wm *w, const Win *x)
 void wm_wheel(Wm *w, int notches)
 {
     if (!notches) return;
+    if (w->locked) { Win *L = wm_find(w, (uint32_t)w->lock_win); if (L) pointer_event(w, L, 5, notches, 0); return; }
     Win *x = w->grab ? wm_find(w, (uint32_t)w->grab) : NULL;
     if (!x) { Hit h = hit(w, w->ptr_x, w->ptr_y); if (h.w && h.part == P_CLIENT) x = h.w; }
     if (x) pointer_event(w, x, 5, notches, 0);
@@ -404,6 +423,13 @@ void wm_button_ex(Wm *w, int button, int down)
 {
     if (button < 1 || button > 3) return;
     int bit = 1 << (button - 1);
+    if (w->locked) {                                                          /* locked: buttons go to the lock surface and nowhere else */
+        Win *L = wm_find(w, (uint32_t)w->lock_win);
+        if (!L) { w->btn_mask = 0; return; }
+        if (down) { if (w->btn_mask & bit) return; w->btn_mask |= bit; Msg m; memset(&m, 0, sizeof m); m.type = E_POINTER; m.window = L->id; m.v[0] = 1; m.v[1] = w->ptr_x - L->x; m.v[2] = w->ptr_y - L->y; m.v[3] = button; m.v[5] = 1; if (w->emit) w->emit(w->ctx, L->client, &m); }
+        else { if (!(w->btn_mask & bit)) return; w->btn_mask &= ~bit; pointer_event(w, L, 2, button, 0); }
+        return;
+    }
     if (!down) {
         if (!(w->btn_mask & bit)) return;                                     /* release without a matching press (e.g. after a workspace switch) */
         w->btn_mask &= ~bit;
@@ -449,7 +475,7 @@ void wm_button_ex(Wm *w, int button, int down)
 }
 void wm_switch_workspace(Wm *w, int index)
 {
-    if (index < 0 || index >= w->nws || index == w->ws) return;
+    if (w->locked || index < 0 || index >= w->nws || index == w->ws) return;
     Win *oldh = wm_find(w, (uint32_t)w->hover); if (oldh) pointer_event(w, oldh, 4, 0, 0);       /* the window under the pointer is about to vanish: tell it, so no widget stays "pressed" */
     w->ws = index; w->drag = w->grab = w->hover = w->rsz = 0; w->btn_mask = 0; w->press_btn = w->press_win = 0; w->hot_win = w->hot_btn = 0; focus_top(w); w->dirty = 1;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) if (w->wins[i].used && w->wins[i].kind == WK_PANEL) send(w, &w->wins[i], E_WORKSPACE, index, w->nws, 0, 0);
@@ -473,6 +499,12 @@ static int key_ascii(const Wm *w, int keycode)
 }
 void wm_key(Wm *w, int keycode, int value)
 {
+    if (w->locked) {                                                                 /* locked: no hotkey, no shortcut, no focus change; keys go to the lock surface only */
+        int lm; if (keycode_is_modifier(keycode, &lm)) { if (value) w->mods |= lm; else w->mods &= ~lm; }
+        Win *L = wm_find(w, (uint32_t)w->lock_win);
+        if (L) send(w, L, E_KEY, keycode, key_ascii(w, keycode), value != 0, w->mods);
+        return;
+    }
     if (keycode == KEY_LEFTMETA || keycode == KEY_RIGHTMETA) {                       /* Super tapped on its own = launcher */
         if (value == 1) { w->super_down = 1; w->super_used = 0; w->mods |= KMOD_SUPER; }
         else if (value == 0) { w->mods &= ~KMOD_SUPER; if (w->super_down && !w->super_used) hotkey(w, 1); w->super_down = 0; }
@@ -553,6 +585,11 @@ static void draw_overlay(Surface *dst, const Win *x)       /* popups and notific
 }
 void wm_compose_scene(Wm *w, Surface *dst)
 {
+    if (w->locked) {                                                                 /* locked: nothing of the session is drawn, not even window titles */
+        gfx_fill(dst, rect_make(0, 0, dst->w, dst->h), TH_VOID);
+        for (int i = 0; i < WM_MAX_WINDOWS; i++) { const Win *x = &w->wins[i]; if (x->used && x->kind == WK_LOCK) { Surface s = { x->buf, x->w, x->h, x->w }; gfx_blit(dst, x->x, x->y, &s, rect_make(0, 0, x->w, x->h)); } }
+        w->dirty = 0; return;
+    }
     const Win *desk = NULL;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) if (w->wins[i].used && w->wins[i].kind == WK_DESKTOP) desk = &w->wins[i];
     gfx_gradient_v(dst, rect_make(0, 0, dst->w, dst->h), TH_DESKTOP, TH_VOID);          /* fallback until a desktop client paints the wallpaper */

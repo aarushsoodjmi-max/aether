@@ -1,0 +1,8 @@
+# Aether authentication stack (docs/authentication.md). One rule per line: TYPE CONTROL MODULE [ARGS...]
+# Must be owned by root and not writable by group/others, or the framework refuses to use it (fail closed).
+# faillock: 5 consecutive failures lock the account for 10 minutes, root included (a local DoS on root is accepted over an
+# unlimited guessing path; the rescue console and `aether user failreset` recover it).
+auth     requisite faillock deny=5 unlock_time=600 even_deny_root
+auth     required  unix
+account  required  expiry
+password required  unix minlen=8

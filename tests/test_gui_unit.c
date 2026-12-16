@@ -1115,11 +1115,61 @@ static void test_ui_toolkit(void)
     ui_end(w, sv);
 }
 
+/* ---- screen lock (P2.10): the WK_LOCK surface owns all input, hides the session, and survives its client dying ---- */
+static void test_wm_lock(void)
+{
+    Cap c; memset(&c, 0, sizeof c); Wm *w = calloc(1, sizeof *w); wm_init(w, 800, 600, cap, &c);
+    uint32_t *bp = buf(800, PANEL_HEIGHT, 0x101010), *ba = buf(200, 100, 0xaa0000), *bl = buf(800, 600, 0x0000ff), *bl2 = buf(800, 600, 0x00ff00), *bpop = buf(50, 40, 0x222222);
+    wm_add_window(w, 1, WK_PANEL, 800, PANEL_HEIGHT, 0, 0, "panel", bp, (size_t)800 * PANEL_HEIGHT * 4);
+    uint32_t app = wm_add_window(w, 0, WK_NORMAL, 200, 100, 0, 0, "App", ba, 80000);
+    uint32_t pop = wm_add_window(w, 1, WK_POPUP, 50, 40, 300, 300, "menu", bpop, 8000);
+    T(app && pop && !w->locked, "lock: starts unlocked");
+    c.n = 0;
+    uint32_t lk = wm_add_window(w, 5, WK_LOCK, 800, 600, 0, 0, "lock", bl, (size_t)800 * 600 * 4);
+    T(lk && w->locked && w->lock_win == (int)lk && w->focus == (int)lk, "lock: a lock window engages the lock and takes focus");
+    T(count(&c, E_CLOSE, pop) == 1, "lock: open popups are closed when the lock engages");
+    T(wm_add_window(w, 6, WK_LOCK, 800, 600, 0, 0, "lock2", bl2, (size_t)800 * 600 * 4) == 0, "lock: a second lock window is refused");
+    Win *L = wm_find(w, lk); T(L && L->x == 0 && L->y == 0, "lock: placed at 0,0");
+    c.n = 0;
+    wm_key(w, 30, 1); wm_key(w, 30, 0);
+    T(count(&c, E_KEY, lk) == 2 && count(&c, E_KEY, app) == 0, "lock: keys reach only the lock window");
+    c.n = 0;
+    wm_key(w, KEY_LEFTMETA, 1); wm_key(w, KEY_LEFTMETA, 0); wm_key(w, KEY_LEFTALT, 1); wm_key(w, KEY_T, 1); wm_key(w, KEY_LEFTCTRL, 1); wm_key(w, KEY_T, 1); wm_key(w, KEY_LEFTALT, 0); wm_key(w, KEY_LEFTCTRL, 0);
+    T(count(&c, E_HOTKEY, 0) == 0, "lock: no launcher / terminal hotkeys while locked");
+    c.n = 0; wm_key(w, KEY_LEFTALT, 1); wm_key(w, KEY_2, 1); wm_key(w, KEY_LEFTALT, 0);
+    T(w->ws == 0, "lock: Alt+N cannot switch workspace while locked");
+    wm_switch_workspace(w, 1); T(w->ws == 0, "lock: workspace switch refused while locked");
+    c.n = 0; wm_pointer_to(w, 100, 120); wm_button_ex(w, 1, 1); wm_button_ex(w, 1, 0); wm_wheel(w, 2);
+    T(count(&c, E_POINTER, lk) >= 4 && count(&c, E_POINTER, app) == 0 && count(&c, E_POINTER, 0) == count(&c, E_POINTER, lk), "lock: pointer events reach only the lock window");
+    wm_task_activate(w, app); wm_task_close(w, app); T(count(&c, E_CLOSE, app) == 0 && w->focus == (int)lk, "lock: panel task actions are ignored");
+    Surface s = mk(800, 600); wm_compose_scene(w, &s);
+    int app_px = 0; { Win *A = wm_find(w, app); app_px = (int)s.px[(size_t)(A->y + 10) * (size_t)s.stride + (size_t)(A->x + 10)] == 0xaa0000; }
+    T(!app_px && s.px[(size_t)300 * (size_t)s.stride + 300] == 0x0000ff, "lock: the session is not drawn; the lock surface is");
+    T(s.px[(size_t)5 * (size_t)s.stride + 5] == 0x0000ff, "lock: the panel is covered too");
+    /* the locker dies: the lock stays */
+    int removed = wm_remove_client(w, 5, NULL);
+    T(removed == 1 && w->locked && w->lock_win == 0, "lock: when the lock client dies the screen STAYS locked");
+    wm_unlock(w); /* only valid after a clean release; without a lock window it unlocks: the caller (compositor) calls it only for M_DESTROY */
+    T(!w->locked, "lock: wm_unlock() releases it");
+    /* locked again with no window at all must not leak input */
+    Cap c2; memset(&c2, 0, sizeof c2); w->emit = cap; w->ctx = &c2;
+    lk = wm_add_window(w, 5, WK_LOCK, 800, 600, 0, 0, "lock", bl, (size_t)800 * 600 * 4); wm_remove_client(w, 5, NULL); c2.n = 0;
+    wm_key(w, 30, 1); wm_button_ex(w, 1, 1); wm_pointer_to(w, 10, 10);
+    T(c2.n == 0, "lock: with the lock client gone, input is dropped, not given to the session");
+    T(wm_add_window(w, 7, WK_LOCK, 800, 600, 0, 0, "lock3", bl2, (size_t)800 * 600 * 4) != 0 && w->locked, "lock: a new lock client can attach to a locked, windowless screen");
+    wm_unlock(w); T(w->locked, "lock: wm_unlock() does nothing while a lock window exists");
+    wm_remove_window(w, (uint32_t)w->lock_win); wm_unlock(w);
+    T(!w->locked && w->focus != 0, "lock: after a clean release focus returns to the session");
+    wm_remove_window(w, pop);                                          /* the popup was asked to close when the lock engaged; the test client never answers */
+    c2.n = 0; wm_key(w, 30, 1); T(count(&c2, E_KEY, app) == 1, "lock: keys reach the app again after unlock");
+    free(w); free(s.px); free(bp); free(ba); free(bl); free(bl2); free(bpop);
+}
+
 int main(void)
 {
     test_gfx(); test_appmeta(); test_keys(); test_proto(); test_wm();
     test_theme(); test_gfx_aurora(); test_font(); test_icons(); test_wallpaper(); test_appmeta_aurora(); test_wm_aurora();
     test_input_new(); test_wm_input(); test_term_vt(); test_fm_core(); test_fm_places(); test_wm_mouse_regressions();
-    test_ctxmenu(); test_context_menu_protocol_and_wm(); test_ui_toolkit();
+    test_ctxmenu(); test_context_menu_protocol_and_wm(); test_ui_toolkit(); test_wm_lock();
     printf("%d/%d GUI unit checks passed\n", total - fails, total); return fails ? 1 : 0;
 }

@@ -186,4 +186,36 @@ PASS/FAIL counts) so nothing has to be typed from memory; the steps to close thi
 
 **Core v0.2:** boot targets, boot stages/status, runtime dirs, ASS `WANTED_BY` and health, `alog` with rotation, config `set`/`backup`/`restore`/`validate`, hardware discovery, `aether` CLI, reproducible initramfs. Deferred: user/session config defaults, hardware preferences, network defaults, ASS definition reload, migrating init services into ASS, unified ASS/alog backend, hotplug tracking.
 
-**v0.3:** `aipc` IPC, `aperm`, daemon loop; `sessiond` (users/groups/sessions, no login); `netd` (observation + profiles, no live changes); `stored` (devices/mount definitions; real `mount(2)` was the one SKIPPED unit check, now covered by `integration-storage.sh`); package-provided services; CLI extensions and `system audit`. The `integration-sys` privilege-separation checks pass here (the earlier "BLOCKED by host" was a property of another host's expired `nobody` account); a properly isolated privilege-separation test is still to be written (P2.9).
+**v0.3:** `aipc` IPC, `aperm`, daemon loop; `sessiond` (users/groups/sessions, no login); `netd` (observation + profiles, no live changes); `stored` (devices/mount definitions; real `mount(2)` was the one SKIPPED unit check, now covered by `integration-storage.sh`); package-provided services; CLI extensions and `system audit`. The `integration-sys` privilege-separation checks pass here (the earlier "BLOCKED by host" was a property of another host's expired `nobody` account); the isolated privilege-separation test (P2.9) now exists: `tests/integration-isolation.sh` (see Phase 2 below).
+
+## Phase 2 - authentication and privilege (P2.1-P2.10) — INCOMPLETE, DEFERRED
+Docs: `authentication.md`, `privilege.md`, `seat.md`, `greeter-lock-runtime.md`, `users-sessions.md`, `security.md`. Tested in the x86-64 development environment with QEMU and Aether's own Linux 7.2.10 kernel. No EliteBook hardware evidence exists. This phase is deferred by the project owner; the outstanding exit criteria below remain open.
+
+| Item | implemented | compiled | unit-tested | integration-tested | QEMU | hardware |
+|---|---|---|---|---|---|---|
+| P2.1 getty/login | yes | yes | shared auth/session tests | pty integration; QEMU normal boot **failed** to show a usable getty prompt (banner appeared) | attempted, failed | no |
+| P2.2 passwords (Argon2id, aging, lockout) | yes | yes | `test_auth` | isolated integration suite not run (root access unavailable) | no | no |
+| P2.3 sessiond lifecycle, `aether user/session` | yes | yes | `test_sessiond`, `test_users` | prior integration evidence in docs; not rerun root-isolated here | rescue boot only | no |
+| P2.4 auth framework | yes | yes | `test_auth` | isolated integration suite not run | no | no |
+| P2.5 sudo/su/doas | yes | yes | `test_priv` | root-isolated setuid checks not run here | no | no |
+| P2.6 seat | yes | yes | `test_seat` uses fake devices | test doubles only; no real device revocation | no | no |
+| P2.7 dm/greeter | yes | yes | GUI unit suite | DM QEMU image build blocked at root-required test-account creation; no display test run | no | no |
+| P2.8 runtime dir, user services | yes | yes | `test_sessiond` | partial unit/previous integration evidence; graphical per-user service not verified | no | no |
+| P2.9 privilege-separation tests | yes | n/a | n/a | `tests/integration-isolation.sh` not run: sudo password input unavailable to command session | no | no |
+| P2.10 screen lock | yes | yes | GUI unit suite (509 checks) | screen rendering and unlock flow not verified | no | no |
+
+Verified during this audit: `make all` passed; `make unit` and `make unit-san` passed; `make integration` passed its fetch (36/36), kernel-config (43/43), kernel-select (41/41), configuration and static network checks, then stopped at root-required `integration-init.sh`; `tests/qemu-boot-test.sh` passed on the own kernel (rescue target); `tests/qemu-init-test.sh` passed new-init rescue and legacy-fallback checks. `tests/qemu-login-test.py` failed: normal multi-user boot printed the Aether banner but no login prompt. `make gui-headless-test` failed two 1024x768 layout checks and then its harness crashed. `make gui-dm-qemu-test` did not reach QEMU: image construction requires root to create the disposable test user. QEMU uses `tests/gui/qemu_session.py` with `-display none`, serial stdio, QMP input; no DM QEMU results exist. Root-only isolation and real DRM/evdev/VT checks remain unrun.
+
+**Phase 2 exit criteria are not demonstrated. Do not mark complete.** The supported graphical cold boot/login flow, non-root compositor/session identity, failed-auth audit, policy elevation audit, per-user service runtime, lock/unlock, actual device revocation and isolated privilege-separation suite remain open. Tests run used the own kernel `build/kernel/bzImage` (Linux 7.2.10); QEMU boot tests used the repository's QEMU runner, and GUI harness uses TCG. No hardware-tested claim is made.
+Known risks/limitations: the rescue console is still an unauthenticated root path; `GUI_LEGACY_ROOT=1` is a test-only root-desktop path; ALSA is not revocable; screen lock cannot isolate hostile same-UID processes.
+
+### Bugs found by running real-kernel tests (fixed)
+1. `/proc/PID/stat` was read with a size-based reader and always failed (procfs reports size 0), so `session-open pid=` never worked on a real system.
+2. sessiond handlers cast the daemon context to the wrong type (SIGSEGV in the optimised static build).
+3. `session-terminate` signalled its own caller.
+
+### CI findings fixed (pre-existing, found while fixing CI)
+* grub.cfg header comment contained a backtick and `;`, which the generator's own validator rejects, so **every regeneration failed** (`test_boot` crashed on a NULL after that). Header reworded, goldens updated; the validator now also rejects any line the generator never writes (a test asserted this and it was not true).
+* `install_check_dumpe2fs` accepted "not clean"; the sfdisk witness counted `#` lines as partitions. Fixed in `install_plan.c`.
+* `test_install.c`: stale fstab count and a fake that logged `detach` without the device.
+* Not fixed / environment: `integration-swap-state.sh` 3 checks fail here (the sandbox kernel does not list the loop swap device in `/proc/swaps`); `integration-core/storage/daemons` skip without busybox/e2fsck; QEMU, offline, repro, lint and mirror jobs were **not run** here (see CI notes in `CHANGES.md`).

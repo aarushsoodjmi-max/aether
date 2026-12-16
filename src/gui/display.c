@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "display.h"
+#include "devopen.h"
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 #include <errno.h>
@@ -18,13 +19,13 @@ static uint64_t P(const void *p) { return (uint64_t)(uintptr_t)p; }
 
 int display_open(Display *d, char *err, size_t errlen)
 {
-    memset(d, 0, sizeof *d); d->fd = -1;
+    memset(d, 0, sizeof *d); d->fd = -1; d->seat_id = -1;
     for (int i = 0; i < 4 && d->fd < 0; i++) {
         snprintf(d->card, sizeof d->card, "/dev/dri/card%d", i);
-        d->fd = open(d->card, O_RDWR | O_CLOEXEC);
+        d->fd = gui_dev_open(d->card, O_RDWR, &d->seat_id);
     }
     if (d->fd < 0) { seterr(err, errlen, "no DRM device (%s: %s); is the GPU driver module loaded?", "/dev/dri/card*"); return -1; }
-    ioctl(d->fd, DRM_IOCTL_SET_MASTER, 0);                                   /* fine if it fails: we may already be master */
+    if (!gui_seat_enabled()) ioctl(d->fd, DRM_IOCTL_SET_MASTER, 0);          /* legacy path; with a seat, the seat grants and revokes master */
     struct drm_mode_card_res res; memset(&res, 0, sizeof res);
     if (ioctl(d->fd, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0) { seterr(err, errlen, "%s: GETRESOURCES: %s", d->card); goto fail; }
     uint32_t *crtcs = calloc(res.count_crtcs + 1, 4), *conns = calloc(res.count_connectors + 1, 4), *encs = calloc(res.count_encoders + 1, 4), *fbs = calloc(res.count_fbs + 1, 4);
@@ -50,6 +51,8 @@ int display_open(Display *d, char *err, size_t errlen)
     }
     free(crtcs); free(conns); free(encs); free(fbs);
     if (!ok) { if (err) snprintf(err, errlen, "%s: no connected display with a usable CRTC", d->card); goto fail; }
+    _Static_assert(sizeof mode == sizeof d->mode, "mode storage");
+    memcpy(d->mode, &mode, sizeof mode); d->conn_id = conn_id;
     d->w = mode.hdisplay; d->h = mode.vdisplay; d->crtc_id = crtc_id;
     struct drm_mode_create_dumb cd; memset(&cd, 0, sizeof cd); cd.width = (uint32_t)d->w; cd.height = (uint32_t)d->h; cd.bpp = 32;
     if (ioctl(d->fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) != 0) { seterr(err, errlen, "%s: CREATE_DUMB: %s", d->card); goto fail; }
@@ -104,6 +107,13 @@ void display_close(Display *d)
 {
     if (d->headless) { free(d->map); memset(d, 0, sizeof *d); d->fd = -1; return; }
     if (d->map) munmap(d->map, d->size);
-    if (d->fd >= 0) { if (d->fb_id) { uint32_t id = d->fb_id; ioctl(d->fd, DRM_IOCTL_MODE_RMFB, &id); } close(d->fd); }
-    memset(d, 0, sizeof *d); d->fd = -1;
+    if (d->fd >= 0) { if (d->fb_id) { uint32_t id = d->fb_id; ioctl(d->fd, DRM_IOCTL_MODE_RMFB, &id); } gui_dev_close(d->fd, d->seat_id); }
+    memset(d, 0, sizeof *d); d->fd = -1; d->seat_id = -1;
+}
+int display_restore(Display *d)
+{
+    if (d->headless || d->fd < 0 || !d->conn_id) return 0;
+    struct drm_mode_crtc sc; memset(&sc, 0, sizeof sc); sc.crtc_id = d->crtc_id; sc.fb_id = d->fb_id; sc.set_connectors_ptr = P(&d->conn_id); sc.count_connectors = 1; sc.mode_valid = 1;
+    memcpy(&sc.mode, d->mode, sizeof sc.mode);
+    return ioctl(d->fd, DRM_IOCTL_MODE_SETCRTC, &sc) == 0 ? 0 : -1;
 }

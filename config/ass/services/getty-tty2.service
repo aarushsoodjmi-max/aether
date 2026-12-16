@@ -1,0 +1,9 @@
+# Aether Phase 2: text login on virtual terminal 2 (docs/login.md). Restarted when the login session ends.
+NAME=getty-tty2
+DESCRIPTION=Login prompt on /dev/tty2
+TYPE=simple
+EXEC=/bin/aether-getty
+ARG=/dev/tty2
+RESTART=always
+MAX_RESTARTS=100
+WANTED_BY=multi-user

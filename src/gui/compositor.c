@@ -1,5 +1,6 @@
 /* aether-compositor: owns the display and input devices, runs the window manager, serves clients.
- * Protocol and window semantics: proto.h / wm.h. Runs as root in this prototype (no privilege separation yet).
+ * Protocol and window semantics: proto.h / wm.h. Phase 2: runs as the logged-in USER, never root; display and input devices come from
+ * the seat (devopen.c, docs/seat.md); the display socket lives in $XDG_RUNTIME_DIR; the screen lock is a WK_LOCK window (docs/screenlock.md).
  *
  *   aether-compositor                       KMS dumb-buffer display + evdev input (the real desktop)
  *   aether-compositor --headless WxH --control PATH
@@ -9,7 +10,9 @@
  *                                           ('abs' feeds a raw tablet coordinate 0..MAX through the same scaling code as a real
  *                                           evdev tablet.)  Never available on the KMS path. */
 #define _GNU_SOURCE
+#include "devopen.h"
 #include "display.h"
+#include "../seat/seat_client.h"
 #include "input.h"
 #include "proto.h"
 #include "wm.h"
@@ -27,6 +30,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
 #define MAX_CLIENTS 16
 #define MAX_WINDOWS_PER_CLIENT 16
@@ -40,8 +44,26 @@ static long stat_compose, stat_commit;   /* full scene recomposes / client COMMI
 static long mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 /* Apply one normalised input event to the window manager. Keyboard keys and pointer buttons are told apart by InKind, never by
  * code range; relative motion is added, absolute positions are scaled to the display exactly once and then placed. */
+static int mod_ctrl, mod_alt, seat_active = 1;
+/* Ctrl+Alt+F1..F12 asks the seat to change the foreground VT. It is handled here, before the window manager, so it works while the
+ * screen is locked (the other session is then the active one and this one gets "disable"). Only with a seat; headless has none. */
+static int vt_hotkey(int code)
+{
+    if (code >= KEY_F1 && code <= KEY_F10) return code - KEY_F1 + 1;
+    if (code == KEY_F11) return 11;
+    if (code == KEY_F12) return 12;
+    return 0;
+}
 static void apply_input(const InEvent *e)
 {
+    if (e->kind == IN_KEY) {
+        if (e->code == KEY_LEFTCTRL || e->code == KEY_RIGHTCTRL) mod_ctrl = e->value != 0;
+        else if (e->code == KEY_LEFTALT || e->code == KEY_RIGHTALT) mod_alt = e->value != 0;
+        else if (e->value == 1 && mod_ctrl && mod_alt && gui_seat_enabled() && vt_hotkey(e->code)) {
+            if (seat_client_switch_vt(vt_hotkey(e->code)) < 0) fprintf(stderr, "aether-compositor: VT switch refused: %s\n", seat_client_error());
+            return;
+        }
+    }
     wm_set_time(&wm, mono_ms());
     switch (e->kind) {
     case IN_MOTION: wm_pointer_move(&wm, e->dx, e->dy); break;
@@ -127,7 +149,7 @@ static void handle_message(int c, const Msg *m, int fd)
         break; }
     case M_CREATE_WINDOW: {
         int w = m->v[0], h = m->v[1], kind = m->v[2];
-        if (fd < 0 || w < 1 || h < 1 || w > AETHER_MAX_WIN_W || h > AETHER_MAX_WIN_H || kind < WK_NORMAL || kind > WK_DESKTOP || client_windows(c) >= MAX_WINDOWS_PER_CLIENT) {
+        if (fd < 0 || w < 1 || h < 1 || w > AETHER_MAX_WIN_W || h > AETHER_MAX_WIN_H || kind < WK_NORMAL || kind > WK_LOCK || client_windows(c) >= MAX_WINDOWS_PER_CLIENT) {
             fprintf(stderr, "aether-compositor: client %d: rejected CREATE_WINDOW (%dx%d kind %d)\n", c, w, h, kind); if (fd >= 0) close(fd); break; }
         size_t need = (size_t)w * (size_t)h * 4; struct stat st; int seals = fcntl(fd, F_GET_SEALS);
         if (fstat(fd, &st) != 0 || (size_t)st.st_size < need || seals < 0 || (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) != (F_SEAL_SHRINK | F_SEAL_GROW)) {
@@ -137,9 +159,11 @@ static void handle_message(int c, const Msg *m, int fd)
         uint32_t id = wm_add_window(&wm, c, kind, w, h, m->v[3], m->v[4], m->text, buf, need);
         if (!id) { munmap(buf, need); break; }
         if (m->v[5]) wm_set_flags(&wm, id, m->v[5]);
+        if (kind == WK_LOCK) printf("aether-compositor: screen LOCKED\n");
         printf("aether-compositor: window %u created kind=%d %dx%d title='%s'\n", id, kind, w, h, m->text); break; }
     case M_COMMIT: { stat_commit++; Win *x = wm_find(&wm, m->window); if (x && x->client == c) wm.dirty = 1; break; }
-    case M_DESTROY: { Win *x = wm_find(&wm, m->window); if (x && x->client == c) { unmap_buf(x->buf, x->bufsize); wm_remove_window(&wm, m->window); printf("aether-compositor: window %u destroyed\n", m->window); } break; }
+    case M_DESTROY: { Win *x = wm_find(&wm, m->window); if (x && x->client == c) { int was_lock = x->kind == WK_LOCK; unmap_buf(x->buf, x->bufsize); wm_remove_window(&wm, m->window); printf("aether-compositor: window %u destroyed\n", m->window);
+        if (was_lock) { wm_unlock(&wm); printf("aether-compositor: screen unlocked\n"); } } break; }
     case M_SWITCH_WORKSPACE: wm_switch_workspace(&wm, m->v[0]); break;
     case M_SET_OPACITY: { Win *x = wm_find(&wm, m->window); if (x && x->client == c) wm_set_opacity(&wm, m->window, m->v[0]); break; }
     case M_TASK_ACTIVATE: if (client_is_panel(c)) { if (m->v[0] == 1) wm_task_raise(&wm, m->window); else wm_task_activate(&wm, m->window); } break;
@@ -202,7 +226,7 @@ static void ctl_read(void)
 
 int main(int argc, char **argv)
 {
-    const char *sockpath = getenv("AETHER_DISPLAY") ? getenv("AETHER_DISPLAY") : AETHER_DISPLAY_SOCK, *ctlpath = NULL;
+    char sockbuf[160]; const char *sockpath = proto_display_path(sockbuf, sizeof sockbuf), *ctlpath = NULL;
     int no_input = 0, hw = 0, hh = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--no-input")) no_input = 1;
@@ -214,6 +238,9 @@ int main(int argc, char **argv)
     for (int i = 0; i < MAX_CLIENTS; i++) clients[i] = -1;
     signal(SIGPIPE, SIG_IGN); struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_signal; sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
     char err[256];
+    if (!headless && geteuid() == 0 && !getenv("AETHER_ALLOW_ROOT_COMPOSITOR"))
+        fprintf(stderr, "aether-compositor: WARNING: running as root. The desktop must run as the logged-in user (aether-dm does that); root is the legacy path.\n");
+    if (!headless) { if (gui_seat_connect()) printf("aether-compositor: devices via the seat\n"); else printf("aether-compositor: no seat; opening devices directly (root-only legacy path)\n"); }
     if (headless) { if (hw > AETHER_MAX_WIN_W || hh > AETHER_MAX_WIN_H || display_open_headless(&d, hw, hh) != 0) { fprintf(stderr, "aether-compositor: headless display failed\n"); return 1; } }
     else if (display_open(&d, err, sizeof err) != 0) { fprintf(stderr, "aether-compositor: display: %s\n", err); return 1; }
     printf("aether-compositor: display %dx%d via %s, driver=%s card=%s\n", d.w, d.h, headless ? "software framebuffer" : "KMS dumb buffer", d.driver, d.card);
@@ -235,28 +262,42 @@ int main(int argc, char **argv)
         printf("aether-compositor: control channel on %s (headless only)\n", ctlpath);
     }
     umask(um); printf("aether-compositor: listening on %s\n", sockpath);
+    { struct sigaction nc; memset(&nc, 0, sizeof nc); nc.sa_handler = SIG_DFL; nc.sa_flags = SA_NOCLDWAIT; sigaction(SIGCHLD, &nc, NULL); }   /* the locker we respawn is never waited for */
+    long last_locker = 0;
     render();
     time_t last_scan = time(NULL); int last_ws = wm.ws;
     while (!quit) {
-        if (!no_input && time(NULL) != last_scan) {                                  /* hotplug: devices may appear later (psmouse probes asynchronously) */
+        if (!no_input && seat_active && time(NULL) != last_scan) {                                  /* hotplug: devices may appear later (psmouse probes asynchronously) */
             last_scan = time(NULL); int added = input_rescan(&in); if (added) printf("aether-compositor: %d input device(s) attached (now %d)\n", added, in.n);
         }
-        struct pollfd pf[3 + MAX_CLIENTS + INPUT_MAX]; int n = 0, kind[3 + MAX_CLIENTS + INPUT_MAX], ref[3 + MAX_CLIENTS + INPUT_MAX];
+        struct pollfd pf[4 + MAX_CLIENTS + INPUT_MAX]; int n = 0, kind[4 + MAX_CLIENTS + INPUT_MAX], ref[4 + MAX_CLIENTS + INPUT_MAX];
         pf[n] = (struct pollfd){ ls, POLLIN, 0 }; kind[n] = 0; ref[n++] = 0;
         if (ctl_listen >= 0) { pf[n] = (struct pollfd){ ctl_listen, POLLIN, 0 }; kind[n] = 3; ref[n++] = 0; }
         if (ctl_conn >= 0) { pf[n] = (struct pollfd){ ctl_conn, POLLIN, 0 }; kind[n] = 4; ref[n++] = 0; }
         for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i] >= 0) { pf[n] = (struct pollfd){ clients[i], POLLIN, 0 }; kind[n] = 1; ref[n++] = i; }
         for (int i = 0; i < in.n; i++) { pf[n] = (struct pollfd){ in.d[i].fd, POLLIN, 0 }; kind[n] = 2; ref[n++] = in.d[i].fd; }
+        if (seat_client_fd() >= 0) { pf[n] = (struct pollfd){ seat_client_fd(), POLLIN, 0 }; kind[n] = 5; ref[n++] = 0; }
         if (poll(pf, (nfds_t)n, 250) < 0 && errno != EINTR) break;
         for (int i = 0; i < n; i++) {
             if (!(pf[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             if (kind[i] == 0) {
                 int fd = accept4(ls, NULL, NULL, SOCK_CLOEXEC); if (fd < 0) continue; int slot = -1;
+                struct ucred cr; socklen_t crl = sizeof cr;                              /* only this session's own user (or root) may be a client, whatever the socket's mode says */
+                if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &crl) != 0 || (cr.uid != geteuid() && cr.uid != 0)) { printf("aether-compositor: refused a client of uid %d\n", crl == sizeof cr ? (int)cr.uid : -1); close(fd); continue; }
                 for (int k = 0; k < MAX_CLIENTS; k++) if (clients[k] < 0) { slot = k; break; }
                 if (slot < 0) { close(fd); continue; } clients[slot] = fd; printf("aether-compositor: client %d connected\n", slot);
             } else if (kind[i] == 3) {
                 int fd = accept4(ctl_listen, NULL, NULL, SOCK_CLOEXEC); if (fd < 0) continue; if (ctl_conn >= 0) close(ctl_conn); ctl_conn = fd; ctl_len = 0;
             } else if (kind[i] == 4) { if (ctl_conn >= 0) ctl_read(); }
+            else if (kind[i] == 5) {
+                int ev = seat_client_event();
+                if (ev == 2) {                                                          /* the seat takes the devices away: stop using them, then say so */
+                    input_close(&in); seat_active = 0; mod_ctrl = mod_alt = 0; seat_client_disabled(); printf("aether-compositor: session deactivated; devices released\n");
+                } else if (ev == 1) {
+                    seat_active = 1; if (display_restore(&d) != 0) fprintf(stderr, "aether-compositor: could not restore the mode\n");
+                    input_rescan(&in); wm.dirty = 1; wm.cursor_dirty = 1; printf("aether-compositor: session activated; %d input device(s)\n", in.n);
+                } else if (ev < 0) { printf("aether-compositor: the seat went away; exiting\n"); quit = 1; }
+            }
             else if (kind[i] == 1) {
                 int c = ref[i]; if (clients[c] != pf[i].fd) continue;
                 for (int burst = 0; burst < 16 && clients[c] >= 0; burst++) {            /* drain: keeps fades/animations from lagging behind */
@@ -274,7 +315,12 @@ int main(int argc, char **argv)
             }
         }
         if (wm.ws != last_ws) { last_ws = wm.ws; printf("aether-compositor: workspace -> %d\n", wm.ws + 1); }   /* covers panel clicks and Alt+N */
-        log_changes(); render();
+        if (wm.locked && !wm.lock_win && !(headless && !getenv("AETHER_LOCKER")) && mono_ms() - last_locker > 2000) {   /* the locker died: the screen stays locked and a new one is started */
+            const char *lk = getenv("AETHER_LOCKER") ? getenv("AETHER_LOCKER") : "/bin/aether-lock"; last_locker = mono_ms();
+            pid_t lp = fork(); if (lp == 0) { execl(lk, lk, "--resume", (char *)NULL); _exit(127); }
+            printf("aether-compositor: lock client absent; starting %s\n", lk);
+        }
+        log_changes(); if (seat_active) render();
     }
     printf("aether-compositor: shutting down\n");
     unlink(sockpath); if (ctlpath) unlink(ctlpath); display_close(&d); return 0;

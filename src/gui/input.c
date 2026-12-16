@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "input.h"
+#include "devopen.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -59,14 +60,15 @@ int input_rescan(Input *in)
     while (in->n < INPUT_MAX && (e = readdir(dir))) {
         if (strncmp(e->d_name, "event", 5)) continue;
         char p[300]; snprintf(p, sizeof p, "/dev/input/%s", e->d_name);
-        int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC); if (fd < 0) continue;
-        struct stat st; int known = 0;
-        if (fstat(fd, &st) != 0) { close(fd); continue; }
+        struct stat st; int known = 0, sid = -1;
+        if (stat(p, &st) != 0) continue;                    /* stat first: a seat round trip per known device per second would be wasteful */
         for (int i = 0; i < in->n; i++) if (in->d[i].dev == (unsigned long)st.st_rdev) known = 1;
-        if (known) { close(fd); continue; }
-        InDev *d = &in->d[in->n]; memset(d, 0, sizeof *d); d->fd = fd; d->dev = (unsigned long)st.st_rdev;
+        if (known) continue;
+        int fd = gui_dev_open(p, O_RDONLY | O_NONBLOCK, &sid); if (fd < 0) continue;
+        { int fl = fcntl(fd, F_GETFL); if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK); }       /* fds from the seat arrive as the seat opened them: make them non-blocking here */
+        InDev *d = &in->d[in->n]; memset(d, 0, sizeof *d); d->fd = fd; d->seat_id = sid; d->dev = (unsigned long)st.st_rdev;
         classify(fd, d);
-        if (!d->caps) { close(fd); continue; }          /* not a keyboard / mouse / tablet (power button, lid switch, touchpad, ...) */
+        if (!d->caps) { gui_dev_close(fd, sid); continue; }          /* not a keyboard / mouse / tablet (power button, lid switch, touchpad, ...) */
         in->n++; added++;
         printf("aether-compositor: input %s: \"%s\" [%s%s%s]", e->d_name, d->name, d->caps & DEV_KEYBOARD ? "keyboard " : "", d->caps & DEV_REL ? "relative-pointer " : "", d->caps & DEV_ABS ? "absolute-pointer" : "");
         if (d->caps & DEV_ABS) printf(" range x %d..%d y %d..%d", d->abs_min[0], d->abs_max[0], d->abs_min[1], d->abs_max[1]);
@@ -79,11 +81,11 @@ void input_remove(Input *in, int idx)
 {
     if (idx < 0 || idx >= in->n) return;
     printf("aether-compositor: input device \"%s\" removed\n", in->d[idx].name);
-    close(in->d[idx].fd);
+    gui_dev_close(in->d[idx].fd, in->d[idx].seat_id);
     for (int i = idx; i + 1 < in->n; i++) in->d[i] = in->d[i + 1];
     in->n--;
 }
-void input_close(Input *in) { for (int i = 0; i < in->n; i++) close(in->d[i].fd); in->n = 0; }
+void input_close(Input *in) { for (int i = 0; i < in->n; i++) gui_dev_close(in->d[i].fd, in->d[i].seat_id); in->n = 0; }
 
 /* ---- event translation --------------------------------------------------------------------------------------- */
 static void frame_reset(InDev *d) { d->f_rx = d->f_ry = d->f_wheel = d->f_abs = d->f_n = 0; }

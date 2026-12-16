@@ -3,17 +3,18 @@
  * The compositor never trusts client values: sizes are bounded and the mapping size is checked against the fd. */
 #ifndef AETHER_PROTO_H
 #define AETHER_PROTO_H
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
 
-#define AETHER_DISPLAY_SOCK "/run/aether/display.sock"
+#define AETHER_DISPLAY_SOCK "/run/aether/display.sock"     /* legacy root-owned default; sessions use $XDG_RUNTIME_DIR/aether-display.sock (proto_display_path) */
 #define AETHER_PROTO_VERSION 1
 #define AETHER_MAX_WIN_W 4096
 #define AETHER_MAX_WIN_H 4096
 #define AETHER_WORKSPACES 4
 #define PANEL_HEIGHT 38
 
-enum { WK_NORMAL = 0, WK_PANEL = 1, WK_NOTIFY = 2, WK_POPUP = 3, WK_DESKTOP = 4 };   /* DESKTOP: the background surface (wallpaper + icons), below all windows */
+enum { WK_NORMAL = 0, WK_PANEL = 1, WK_NOTIFY = 2, WK_POPUP = 3, WK_DESKTOP = 4, WK_LOCK = 5 };   /* DESKTOP: the background surface (wallpaper + icons), below all windows; LOCK: the screen-lock surface (docs/screenlock.md): while it exists ALL input goes to it and nothing else is drawn */
 enum { WF_RESIZABLE = 1, WF_CENTER = 2, WF_TRANSPARENT = 4 };   /* CREATE_WINDOW v5: re-creatable at a new size; centred placement; start fully transparent (for fade-in) */
 enum {   /* client -> compositor */
     M_HELLO = 1,         /* v0 = protocol version */
@@ -38,6 +39,8 @@ enum {   /* compositor -> client */
 };
 typedef struct { uint32_t type; uint32_t window; int32_t v[6]; char text[48]; } Msg;
 
+/* Where this session's display socket is: $AETHER_DISPLAY, else $XDG_RUNTIME_DIR/aether-display.sock (absolute, no '..'), else the legacy path. */
+const char *proto_display_path(char *buf, size_t sz);
 int proto_send(int fd, const Msg *m, int passfd);                 /* returns 0, -1 on error */
 int proto_recv(int fd, Msg *m, int *recvfd);                      /* 1 got message, 0 EOF, -1 would-block/error (errno set) */
 #endif

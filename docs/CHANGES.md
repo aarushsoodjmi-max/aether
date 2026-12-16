@@ -3,6 +3,27 @@
 > Counts quoted in the older sections below are snapshots from when each section was written. `docs/STATUS.md` is the single
 > authority on current test totals and evidence levels.
 
+## Phase 2 - authentication and privilege (P2.1-P2.10)
+Evidence and limits: `STATUS.md` ("Phase 2"). Detail: `authentication.md`, `privilege.md`, `seat.md`, `greeter-lock-runtime.md`.
+
+| Task | Change |
+|---|---|
+| P2.1 | `src/login/getty.c`, `login.c`, `logincommon.c`; ASS `getty-tty1|tty2|ttyS0`; `aether-getty`, `aether-login` |
+| P2.2 | libsodium Argon2id in `src/auth`, `/etc/shadow` handling, aging/expiry, faillock; `aether user passwd|lock|unlock|aging|expire|failreset` |
+| P2.3 | `sessiond` lock/unlock/terminate/activate, greeter type, runtime dir, leftover sweep; three real-kernel bugs fixed (see STATUS) |
+| P2.4 | `src/auth/auth.[ch]`, `config/auth.d/*` (login su sudo screenlock greeter passwd sessiond) |
+| P2.5 | `src/priv/*` (`aether-priv`: sudo/su/doas), `config/priv.conf` |
+| P2.6 | `src/seat/*` in sessiond; compositor `devopen.c`, VT hotkeys, revoke/restore |
+| P2.7 | `src/dm/dm.c`, `src/gui/greeter.c`, `config/gui/dm.service|dm-start|session-run`; `build-rootfs.sh` accounts/groups, `GUI_LEGACY_ROOT=1` (test only) |
+| P2.8 | `/run/user/UID`, `XDG_RUNTIME_DIR` display socket, peer-uid check in the compositor |
+| P2.9 | `tests/integration-isolation.sh` + `tests/iso/*` (169 checks), wired into `make integration` |
+| P2.10 | `WK_LOCK` window kind, `aether-lock`, compositor lock mode and respawn |
+
+Tests added: `test_auth.c` (86), `test_sessiond.c` (62), `test_seat.c` (38), `test_priv.c` (36), `test_wm_lock` in `test_gui_unit.c`, `integration-isolation.sh` (169). One stale assertion in `test_users.c` was updated to the new behaviour (not weakened).
+Other: `aipc_daemon` gained `svc_ctx`; `make all` still does not build the GUI binaries (use `make gui`; pre-existing).
+
+CI fixes: grub.cfg header (backtick/`;`) and a validator line allow-list; `install_plan.c` dumpe2fs/sfdisk checks; `test_install.c` and `test_boot.c` test bugs. Jobs not reproducible here: qemu, offline, repro, lint (shellcheck absent), mirror-health.
+
 ## Phase 1, Part 3 - bootloader, recovery, install, persistent state, swap/zram (P1.5-P1.9)
 **Written without running any test suite**; see `STATUS.md` ("Phase 1, Part 3") for what was and was not checked. Detail: `boot.md`, `install.md`, `swap.md`.
 

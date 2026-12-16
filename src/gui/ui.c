@@ -19,7 +19,7 @@ long ui_now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); re
 int ui_connect(UiWindow *w, char *err, size_t errlen)
 {
     memset(w, 0, sizeof *w); w->sock = -1; w->memfd = -1; w->bg = TH_WINDOW; w->page = 0; w->focus = -1; w->watch_fd = -1;
-    const char *path = getenv("AETHER_DISPLAY") ? getenv("AETHER_DISPLAY") : AETHER_DISPLAY_SOCK;
+    char pathbuf[160]; const char *path = proto_display_path(pathbuf, sizeof pathbuf);
     struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX;
     if (strlen(path) >= sizeof a.sun_path) { seterr(err, errlen, "socket path too long"); return -1; }
     strcpy(a.sun_path, path);
@@ -99,6 +99,19 @@ int ui_entry(UiWindow *w, Rect r, const char *hint, UiCallback on_change, void *
     if (i >= 0) { w->wid[i].hint = hint; w->focus = i; }
     return i;
 }
+int ui_entry_secret(UiWindow *w, Rect r, const char *hint, UiCallback on_change, void *user, int page)
+{
+    int i = ui_entry(w, r, hint, on_change, user, page);
+    if (i >= 0) w->wid[i].secret = 1;
+    return i;
+}
+void ui_wipe_entry(UiWindow *w, int widget)
+{
+    if (widget < 0 || widget >= w->nwid) return;
+    volatile char *p = w->wid[widget].text;
+    for (size_t k = 0; k < sizeof w->wid[widget].text; k++) p[k] = 0;
+    ui_redraw(w);
+}
 int ui_custom(UiWindow *w, Rect r, UiDraw draw, UiCallback on_click, void *user, int interactive, int page)
 {
     int i = add(w, UI_CUSTOM, r, "", TH_TEXT, 0, page, on_click, user); if (i >= 0) { w->wid[i].draw = draw; w->wid[i].interactive = interactive; }
@@ -147,7 +160,8 @@ static void draw_entry(UiWindow *w, const UiWidget *x, int idx)
     icon_draw(s, ICON_SEARCH, in.x + TH_S3, in.y + (in.h - 16) / 2, 16, focused ? IS_ACTIVE : IS_MUTED);
     const Face *f = font_face(FW_REGULAR, TY_BODY_PX); int tx = in.x + TH_S3 + 16 + TH_S2; Rect box = rect_make(tx, in.y, in.w - (tx - in.x) - TH_S3, in.h);
     int tw = 0;
-    if (x->text[0]) tw = font_draw_box(s, box, x->text, f, TH_TEXT, FA_LEFT);
+    if (x->secret && x->text[0]) { char dots[sizeof x->text]; size_t n = strlen(x->text); memset(dots, '*', n); dots[n] = 0; tw = font_draw_box(s, box, dots, f, TH_TEXT, FA_LEFT); }
+    else if (x->text[0]) tw = font_draw_box(s, box, x->text, f, TH_TEXT, FA_LEFT);
     else if (x->hint) font_draw_box(s, box, x->hint, f, TH_MUTED, FA_LEFT);
     if (focused && (ui_now_ms() / 530) % 2 == 0) gfx_fill(s, rect_make(tx + tw + 1, in.y + (in.h - 16) / 2, 1, 16), TH_CYAN);
 }

@@ -12,6 +12,8 @@
 #include "aether_sys.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <termios.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -210,10 +212,59 @@ static int call_with(const Mod *m, const char *root, const char *method, const c
 
 /* ------------------------------------------------------------- user / group / session */
 
+/* ---- secrets: never on the command line (visible in `ps`, kept in shell history) ---- */
+static int read_secret(const char *prompt, int from_stdin, char *buf, size_t sz)
+{
+    struct termios t, o; int tty = 0, fd = 0; size_t n = 0; char c;
+    if (!from_stdin) { fd = open("/dev/tty", O_RDWR | O_NOCTTY); if (fd < 0) fd = 0; }
+    if (fd >= 0 && tcgetattr(fd, &o) == 0) { t = o; t.c_lflag &= ~(tcflag_t)ECHO; tcsetattr(fd, TCSAFLUSH, &t); tty = 1; }
+    if (tty) { (void)!write(fd == 0 ? 2 : fd, prompt, strlen(prompt)); }
+    while (read(fd, &c, 1) == 1 && c != '\n') { if (n + 1 < sz) buf[n++] = c; }
+    buf[n] = 0;
+    if (tty) { tcsetattr(fd, TCSAFLUSH, &o); (void)!write(fd == 0 ? 2 : fd, "\n", 1); }
+    if (fd > 0) close(fd);
+    return n ? 0 : -1;
+}
+static void wipe(char *b, size_t n) { volatile char *p = b; while (n--) *p++ = 0; }
+
+static int cmd_user_passwd(const char *root, int argc, char **argv)
+{
+    int from_stdin = take_flag(&argc, argv, "--stdin");
+    if (argc != 1) return usage_err("aether user passwd NAME [--stdin]   (the password is prompted for, never taken from the command line)");
+    char old[300] = "", n1[300], n2[300], a1[320], a2[320];
+    const char *args[3]; int na = 0, rc;
+    args[na++] = argv[0];
+    if (geteuid() != 0) {                                    /* an ordinary user must prove the current password */
+        if (read_secret("Current password: ", from_stdin, old, sizeof old) != 0) { fprintf(stderr, "aether: no password given\n"); return EX_FAIL; }
+    }
+    if (read_secret("New password: ", from_stdin, n1, sizeof n1) != 0) { fprintf(stderr, "aether: no password given\n"); wipe(old, sizeof old); return EX_FAIL; }
+    if (!from_stdin) {
+        if (read_secret("Retype new password: ", 0, n2, sizeof n2) != 0 || strcmp(n1, n2) != 0) { fprintf(stderr, "aether: the passwords do not match\n"); wipe(old, sizeof old); wipe(n1, sizeof n1); wipe(n2, sizeof n2); return EX_FAIL; }
+        wipe(n2, sizeof n2);
+    }
+    snprintf(a1, sizeof a1, "password=%s", n1); args[na++] = a1;
+    if (old[0]) { snprintf(a2, sizeof a2, "old=%s", old); args[na++] = a2; }
+    rc = do_call(&M_USERS, root, "user-passwd", args, na);
+    wipe(old, sizeof old); wipe(n1, sizeof n1); wipe(a1, sizeof a1); wipe(a2, sizeof a2);
+    return rc;
+}
+
+static int cmd_session_unlock(const char *root, int argc, char **argv)
+{
+    int from_stdin = take_flag(&argc, argv, "--stdin");
+    if (argc != 1) return usage_err("aether session unlock ID [--stdin]");
+    char pw[300], a1[320]; const char *args[2] = { argv[0], a1 }; int rc;
+    if (read_secret("Password: ", from_stdin, pw, sizeof pw) != 0) { fprintf(stderr, "aether: no password given\n"); return EX_FAIL; }
+    snprintf(a1, sizeof a1, "password=%s", pw);
+    rc = do_call(&M_USERS, root, "session-unlock", args, 2);
+    wipe(pw, sizeof pw); wipe(a1, sizeof a1);
+    return rc;
+}
+
 static int cmd_user(const char *root, int argc, char **argv)
 {
     const char *sub = argc > 0 ? argv[0] : "";
-    static const char *U = "aether user list | show NAME | create NAME [uid=N] [shell=PATH] [comment=TEXT] | delete NAME --yes [--remove-home]";
+    static const char *U = "aether user list | show NAME | create NAME [uid=N] [shell=PATH] [comment=TEXT] | delete NAME --yes [--remove-home] | passwd NAME [--stdin] | lock NAME | unlock NAME | aging NAME [min=D] [max=D] [warn=D] [inactive=D] [expire=D] | expire NAME | failreset NAME";
 
     if (strcmp(sub, "list") == 0 && argc == 1)
         return do_call(&M_USERS, root, "users", NULL, 0);
@@ -221,6 +272,13 @@ static int cmd_user(const char *root, int argc, char **argv)
         return call_with(&M_USERS, root, "user", NULL, 1, argv + 1, NULL);
     if (strcmp(sub, "create") == 0 && argc >= 2)
         return call_with(&M_USERS, root, "user-create", NULL, argc - 1, argv + 1, NULL);
+    if (strcmp(sub, "passwd") == 0)
+        return cmd_user_passwd(root, argc - 1, argv + 1);
+    if (strcmp(sub, "lock") == 0 && argc == 2)      return call_with(&M_USERS, root, "user-lock", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "unlock") == 0 && argc == 2)    return call_with(&M_USERS, root, "user-unlock", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "expire") == 0 && argc == 2)    return call_with(&M_USERS, root, "user-expire", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "failreset") == 0 && argc == 2) return call_with(&M_USERS, root, "user-failreset", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "aging") == 0 && argc >= 2)     return call_with(&M_USERS, root, "user-aging", NULL, argc - 1, argv + 1, NULL);
     if (strcmp(sub, "delete") == 0 && argc >= 2) {
         int rm, yes, n = argc - 1;
         char **a = argv + 1;
@@ -281,7 +339,7 @@ static int cmd_group(const char *root, int argc, char **argv)
 static int cmd_session(const char *root, int argc, char **argv)
 {
     const char *sub = argc > 0 ? argv[0] : "";
-    static const char *U = "aether session list | status [ID] | open USER graphical|console|service [pid=N] | close ID";
+    static const char *U = "aether session list | status [ID] | open USER graphical|console|service|greeter [pid=N] [vt=N] [tty=DEV] [authenticated=yes] | close ID | lock [ID] | unlock ID [--stdin] | terminate ID | activate ID";
 
     if (strcmp(sub, "list") == 0 && argc == 1)
         return do_call(&M_USERS, root, "sessions", NULL, 0);
@@ -293,6 +351,14 @@ static int cmd_session(const char *root, int argc, char **argv)
         return call_with(&M_USERS, root, "session-open", NULL, argc - 1, argv + 1, NULL);
     if (strcmp(sub, "close") == 0 && argc == 2)
         return call_with(&M_USERS, root, "session-close", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "terminate") == 0 && argc == 2) return call_with(&M_USERS, root, "session-terminate", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "activate") == 0 && argc == 2)  return call_with(&M_USERS, root, "session-activate", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "unlock") == 0)                  return cmd_session_unlock(root, argc - 1, argv + 1);
+    if (strcmp(sub, "lock") == 0 && argc <= 2) {
+        const char *id = argc == 2 ? argv[1] : getenv("AETHER_SESSION");
+        if (!id || !*id) return usage_err(U);
+        return call_with(&M_USERS, root, "session-lock", NULL, 1, (char **)&id, NULL);
+    }
     return usage_err(U);
 }
 
@@ -674,8 +740,10 @@ void aether_sys_usage(FILE *o)
     fprintf(o,
         "  system audit                    permission audit (read-only)\n"
         "  user list | show NAME | create NAME [uid=N] [shell=PATH] [comment=TEXT] | delete NAME --yes [--remove-home]\n"
+        "       passwd NAME [--stdin] | lock NAME | unlock NAME | aging NAME [min= max= warn= inactive= expire=] | expire NAME | failreset NAME\n"
         "  group list | show NAME | create NAME [gid=N] | delete NAME --yes | add USER GROUP | remove USER GROUP\n"
-        "  session list | status [ID] | open USER graphical|console|service [pid=N] | close ID\n"
+        "  session list | status [ID] | open USER graphical|console|service|greeter [pid=N] [vt=N] [tty=DEV] | close ID\n"
+        "          lock [ID] | unlock ID [--stdin] | terminate ID | activate ID      (ID defaults to $AETHER_SESSION for lock; `aether lock` starts the lock screen)\n"
         "  network status | interfaces | show IFACE | events [N] | diagnose | profiles\n"
         "          profile show IFACE | profile set IFACE KEY=VALUE... | profile remove IFACE | probe ADDR PORT\n"
         "  storage devices | filesystems | mounts [--all] | status | defs | check | fstab | degraded\n"
@@ -697,6 +765,7 @@ int aether_sys_command(const char *root, const char *cmd, int argc, char **argv)
 
     if (!root)
         root = "";
+    if (strcmp(cmd, "lock") == 0 && argc == 0) { execl("/bin/aether-lock", "aether-lock", (char *)NULL); fprintf(stderr, "aether: cannot start /bin/aether-lock: %s\n", strerror(errno)); return EX_FAIL; }
     if (strcmp(cmd, "user") == 0)    return cmd_user(root, argc, argv);
     if (strcmp(cmd, "group") == 0)   return cmd_group(root, argc, argv);
     if (strcmp(cmd, "session") == 0) return cmd_session(root, argc, argv);

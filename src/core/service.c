@@ -68,6 +68,8 @@ int service_load(const char *path, AetherService *out)
     int seen_name = 0, seen_exec = 0;
     int seen_restart = 0, seen_max = 0, seen_requires = 0, seen_wanted = 0;
     int wanted_by = SERVICE_TARGET_MULTI_USER;
+    int interactive = -1;
+    int seen_interactive = 0;
     int line_no = 0;
     int failed = 0;
 
@@ -153,6 +155,16 @@ int service_load(const char *path, AetherService *out)
             } else {
                 wanted_by = level;
             }
+        } else if (strcmp(key, "INTERACTIVE") == 0) {
+            if (seen_interactive++) {
+                failed = 1;
+            } else if (strcmp(value, "yes") == 0) {
+                interactive = 1;
+            } else if (strcmp(value, "no") == 0) {
+                interactive = 0;
+            } else {
+                failed = 1;
+            }
         } else if (strcmp(key, "REQUIRES") == 0) {
             if (seen_requires++ || strlen(value) >= sizeof(requires)) {
                 failed = 1;
@@ -233,7 +245,7 @@ int service_load(const char *path, AetherService *out)
     service->max_restarts = max_restarts;
     service->wanted_by = wanted_by;
     service->pid = -1;
-    service->interactive = strcmp(name, "console") == 0;
+    service->interactive = interactive >= 0 ? interactive : strcmp(name, "console") == 0;
 
     *out = loaded;
     out->name = out->name_storage;

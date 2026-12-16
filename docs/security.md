@@ -1,4 +1,4 @@
-# Aether security model (v0.3)
+# Aether security model (v0.3 + Phase 2)
 
 This document states what is **implemented** and what is **not**. Aether v0.3 is a set of security *foundations*, not a complete security system.
 
@@ -21,7 +21,11 @@ This document states what is **implemented** and what is **not**. Aether v0.3 is
 | Config edits (`aether config set`) | validated, atomic, refuses symlinks and oversize files. |
 | `aipc` IPC (`sessiond`, `netd`, `stored`) | per-method ACL (any / group / root) decided on `SO_PEERCRED`; request/reply bounds; 500 ms per-connection deadline. Unit- and integration-tested (an unprivileged caller is denied the mutating methods listed below). See `ipc.md`. |
 | `aperm` helpers | allow-list validators and symlink-safe file/dir helpers, used by all new modules. |
-| Accounts | created locked (`!`), private group, home 0700; Aether never handles a password. **There is no login.** See `users-sessions.md`. |
+| Accounts | created locked (`!`), private group, home 0700. Passwords: Argon2id (libsodium) in `/etc/shadow` 0600. See `users-sessions.md`, `authentication.md`. |
+| Authentication (Phase 2) | one framework (`src/auth`, stacks in `/etc/aether/auth.d`), fail-closed, faillock 5/600 s, audit + auth logs. Used by login, greeter, lock, su, sudo, passwd. `authentication.md` |
+| Elevation (Phase 2) | `aether-priv` (only setuid program), policy file, default deny, rebuilt environment, audit. `privilege.md` |
+| Seat (Phase 2) | devices only to the active session; revocation on switch. `seat.md` |
+| Desktop (Phase 2) | dm supervisor as root, greeter and user session as unprivileged users, per-user `/run/user/UID` 0700, lock screen. `greeter-lock-runtime.md` |
 | Mount definitions | targets only under `/mnt`, `/media`, `/srv`; `nosuid,nodev` always; allow-listed types and options; only defined filesystems are mounted. See `storage.md`. |
 | Package services | only files owned by an installed package, hash-checked against its manifest, registered **disabled**; never replaces an unmanaged definition. See `package-services.md`. |
 | `aether system audit` | read-only report: ownership/mode of identity files, `/etc/aether` state directories and IPC/session directories; accounts with a password hash; unhealthy package-service registrations. |
@@ -44,11 +48,10 @@ Modes used by Aether state: configuration `0644` root-owned; secrets `0600`; sta
 (No v0.3 method is currently "own session only"; session open/close are root-only.) The ACL split is enforced in the daemons; `tests/integration-sys.sh` checks it with an unprivileged caller for `user create`, `session open`, `storage define`, `network profile set`, `network probe` and `service register`.
 
 ## Known limitations
-
-* The system runs as root throughout; the desktop session is a root process (pre-existing).
-* There is no password authentication or login. Created accounts are locked and cannot be used to log in. Session records are bookkeeping, not proof of authentication.
-* The IPC sockets are mode 0666 (the ACL is the protection). A root-only method is denied to every other uid, but a local user can still connect, send read requests and consume the 500 ms per-connection slot of a daemon; there is no per-user rate limit.
-* `stored` mounts with the real `mount(2)`; that path was not exercised in the development sandbox. A mount definition lets root mount a device the administrator named, nothing more.
-* No `no_new_privs`, capabilities, namespaces or cgroups for services.
-* Supplementary groups are not part of IPC authorization.
-* Nothing is hardware-tested; QEMU-level evidence for v0.3 does not exist (QEMU, a kernel and libsodium were not available where v0.3 was developed).
+* **Rescue console:** the pre-existing root shell on `/dev/console` is unauthenticated physical-console root access. Unchanged by Phase 2.
+* `GUI_LEGACY_ROOT=1` images (test-only, for the unattended QEMU GUI tests) still run a root desktop; the default image does not.
+* Screen lock is cooperative with respect to code running as the same user; ALSA has no revocation; the real DRM/evdev/VT revocation paths and a cold boot to the greeter were never run (no QEMU/hardware).
+* The IPC sockets are mode 0666 (the ACL is the protection); no per-user rate limit on a daemon's connection slots.
+* `stored` mounts with the real `mount(2)`; a mount definition lets root mount a device the administrator named, nothing more.
+* No `no_new_privs`, capabilities bounding, namespaces or cgroups for services. Supplementary groups are not part of IPC authorization.
+* Nothing is hardware-tested; QEMU-level evidence for Phase 2 does not exist.

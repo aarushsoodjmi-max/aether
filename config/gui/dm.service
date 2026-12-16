@@ -1,0 +1,9 @@
+# Aether Phase 2: the display manager (docs/greeter.md). Replaces the root-run `session` service: the compositor, shell and
+# greeter run as unprivileged users; only this supervisor is root.
+NAME=dm
+DESCRIPTION=Display manager: greeter, sign-in, user graphical sessions
+TYPE=simple
+EXEC=/usr/lib/aether/dm-start
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=graphical

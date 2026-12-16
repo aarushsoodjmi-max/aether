@@ -3,7 +3,7 @@
 # Layout mirrors the installed layout /opt/aether-compat/{bin,lib}; executables use
 # RUNPATH $ORIGIN/../lib so library resolution is exercised without LD_LIBRARY_PATH.
 set -euo pipefail
-P="$(cd "$(dirname "$0")/../.." && pwd)"; S="$P/tests/compat/src"; O="$P/build/compat-tests"
+P="$(cd "$(dirname "$0")/../.." && pwd)"; S="$P/tests/compat/src"; O="${AETHER_COMPAT_TESTS_OUT:-$P/build/compat-tests}"
 rm -rf "$O"; mkdir -p "$O/bin" "$O/lib"
 # -ffile-prefix-map: the absolute checkout path must not end up in the binaries (found by tools/repro-check.sh:
 # the ELF symbol table carried it, so two builds in different directories differed).

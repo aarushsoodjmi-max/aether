@@ -1,0 +1,9 @@
+# Aether Phase 2: text login on the serial console (docs/login.md). Restarted when the login session ends.
+NAME=getty-ttyS0
+DESCRIPTION=Login prompt on /dev/ttyS0
+TYPE=simple
+EXEC=/bin/aether-getty
+ARG=/dev/ttyS0
+RESTART=always
+MAX_RESTARTS=100
+WANTED_BY=multi-user

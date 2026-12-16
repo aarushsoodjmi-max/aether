@@ -1,0 +1,29 @@
+#!/bin/sh
+# session-run greeter|user: the body of a graphical session. Started by aether-dm AS THE SESSION'S USER (never root), as the
+# session leader, with HOME, USER, XDG_RUNTIME_DIR (/run/user/UID, created 0700 by sessiond), AETHER_SESSION and XDG_VTNR set.
+# It starts the compositor (devices come from the seat: no device node is opened here), waits for the user's display socket,
+# starts the clients, and ends when the compositor does. The session ends with it; sessiond then cleans up.
+umask 077
+[ "$(id -u)" != 0 ] || { echo "session-run: refusing to run as root" >&2; exit 1; }
+[ -d "$XDG_RUNTIME_DIR" ] || { echo "session-run: no runtime directory" >&2; exit 1; }
+LOG="$XDG_RUNTIME_DIR/session.log"
+/bin/aether-compositor >"$LOG" 2>&1 &
+CP=$!
+i=0
+while [ ! -S "$XDG_RUNTIME_DIR/aether-display.sock" ] && [ $i -lt 100 ]; do /bin/busybox usleep 100000; i=$((i+1)); done
+case "$1" in
+greeter)
+    /bin/aether-greeter >>"$LOG" 2>&1 &
+    ;;
+user)
+    mkdir -p "$HOME/.local/state" 2>/dev/null
+    /bin/aether-svcd --user >>"$LOG" 2>&1 &         # per-user ASS: services of this user, under this uid, for this session
+    /bin/aether-shell --desktop >>"$LOG" 2>&1 &
+    /bin/aether-shell >>"$LOG" 2>&1 &
+    ;;
+*) echo "session-run: unknown session kind" >&2; kill $CP; exit 1 ;;
+esac
+wait $CP
+# shellcheck disable=SC2046
+kill $(jobs -p) 2>/dev/null
+exit 0

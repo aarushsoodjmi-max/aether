@@ -21,7 +21,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" =~ ^(CONFIG_[A-Za-z0-9_]+)=(.*)$ ]]; then
         sym="${BASH_REMATCH[1]}"; n=$((n+1))
         if ! grep -qxF -- "$line" "$cfg"; then
-            got="$(grep -E "^(# )?$sym[= ]" "$cfg" | head -1)"
+            got="$(grep -E "^(# )?${sym}[= ]" "$cfg" | head -1)"
             echo "check-kernel-config: MISSING $line   (final .config has: ${got:-nothing})"
             bad=$((bad+1))
         fi

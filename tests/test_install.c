@@ -172,13 +172,16 @@ static void test_fstab_cmdline(void)
     CHECK(install_render_fstab(NULL, &p, out, sizeof(out), err, sizeof(err)) > 0 && strstr(out, "/boot/efi") != NULL, "fstab: a missing base fstab is fine");
     {   /* every generated line must satisfy the storage fstab parser */
         StorageFstabEnt *e = calloc(64, sizeof(*e));
-        int n = storage_parse_fstab(out, e, 64), managed_invalid = 0, swaps = 0;
+        int n, managed_invalid = 0, swaps = 0;
+
+        CHECK(install_render_fstab(base, &p, out, sizeof(out), err, sizeof(err)) > 0, "fstab: rendering with the base file again");
+        n = storage_parse_fstab(out, e, 64);
 
         for (int i = 0; i < n; i++) {
             if (e[i].managed && !e[i].valid) managed_invalid++;
             if (strcmp(e[i].type, "swap") == 0) swaps += !e[i].managed;
         }
-        CHECK(n == 5 && managed_invalid == 0 && swaps == 1, "fstab: aether-stored's own parser accepts every generated line; swap is unmanaged");
+        CHECK(n == 6 && managed_invalid == 0 && swaps == 1, "fstab: aether-stored's own parser accepts every generated line; swap is unmanaged");
         free(e);
     }
 
@@ -267,7 +270,7 @@ static int f_part(void *c, const char *dev, const char *const *w, int nw, int ex
     return 0;
 }
 static int f_attach(void *c, const char *t, char *dev, size_t ds, int *att, char *err, size_t n) { (void)c; (void)t; if (hit("attach", err, n)) return -1; snprintf(dev, ds, "/dev/loop9"); *att = 1; ev("attach", ""); return 0; }
-static int f_detach(void *c, const char *dev) { (void)c; ev("detach", dev); return 0; }
+static int f_detach(void *c, const char *dev) { (void)c; ev("detach:%s", dev); return 0; }
 static int f_mkfs(void *c, const char *kind, const char *dev, const char *label, const char *confirm, int wipe, char *err, size_t n)
 {
     (void)c; (void)label; (void)wipe;
@@ -414,7 +417,7 @@ static void test_executor(void)
             CHECK(rc != 0 && strstr(err, steps[i]) != NULL && (i <= 1 || strstr(g_log, "detach:/dev/loop9") != NULL), name);
             if (strcmp(steps[i], "copy") == 0 || strcmp(steps[i], "bootloader") == 0) {
                 snprintf(name, sizeof(name), "failure at %s: every mounted filesystem is unmounted", steps[i]);
-                CHECK(strstr(g_log, "umount:efi;umount:mnt;detach") != NULL, name);
+                CHECK(strstr(g_log, "umount:efi;umount:mnt;detach:") != NULL, name);
             }
             if (strcmp(steps[i], "verify") != 0) {
                 snprintf(name, sizeof(name), "failure at %s: the independent verification does not run on a half-built system", steps[i]);

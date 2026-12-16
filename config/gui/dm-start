@@ -1,0 +1,15 @@
+#!/bin/sh
+# dm-start: prepare the machine for the display manager, then become it (as root - the dm is the only root process here).
+#  1. load the input and DRM/KMS driver modules (hardware status: verified on QEMU bochs-drm only)
+#  2. wait for the DRM device
+#  3. exec aether-dm; it starts the greeter as the unprivileged "aether-greeter" user
+M=/usr/lib/aether/modules
+for m in psmouse hid usbhid hid-generic virtio_input virtio_dma_buf bochs virtio-gpu; do
+    [ -f "$M/$m.ko" ] && /bin/busybox insmod "$M/$m.ko" 2>/dev/null
+done
+i=0
+while [ ! -e /dev/dri/card0 ] && [ $i -lt 100 ]; do /bin/busybox usleep 100000; i=$((i+1)); done
+if [ ! -e /dev/dri/card0 ]; then echo "dm-start: no DRM device appeared; staying on the text consoles" >&2; exit 1; fi
+mkdir -p /run/aether/dm /run/user
+chmod 0755 /run/user
+exec /bin/aether-dm --vt 7

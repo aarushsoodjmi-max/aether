@@ -39,6 +39,7 @@ typedef struct {
     long now_ms; int clock_on;                                    /* monotonic time fed by the compositor; click counting is off until the first wm_set_time() */
     long click_ms; int click_x, click_y, click_win, click_n;      /* previous primary press: for double/triple click detection */
     int btn_mask, caps;                                           /* pointer buttons currently held (bit0 left, bit1 right, bit2 middle); Caps Lock state */
+    int locked, lock_win;                                         /* screen lock: `locked` stays set when the lock client dies; only wm_unlock() clears it */
     WmEmit emit; void *ctx;
 } Wm;
 
@@ -55,6 +56,7 @@ void wm_wheel(Wm *w, int notches);                                /* scroll whee
 void wm_set_time(Wm *w, long now_ms);                             /* enables click counting (E_POINTER press v5 = 1/2/3 clicks) */
 void wm_key(Wm *w, int keycode, int value);                       /* value 1 down, 0 up, 2 repeat */
 void wm_switch_workspace(Wm *w, int index);
+void wm_unlock(Wm *w);                                            /* the lock client finished a successful unlock: show the desktop again */
 void wm_set_flags(Wm *w, uint32_t id, int flags);                 /* WF_* (applied after creation; WF_CENTER re-places) */
 void wm_set_opacity(Wm *w, uint32_t id, int alpha);
 /* Swap in a new client buffer (client answered a resize request, or re-created itself after a screen change). */

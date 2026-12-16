@@ -66,6 +66,12 @@ int main(void)
 
     CHECK(load("NAME=console\nEXEC=/bin/sh\n", &s) == 0 && s.interactive,
           "console is interactive");
+    CHECK(load("NAME=console\nEXEC=/bin/aether-console-hold\nINTERACTIVE=no\n", &s) == 0 && !s.interactive,
+          "console may keep the init slot without taking the tty from ASS getty");
+    CHECK(load("NAME=a\nEXEC=/bin/a\nINTERACTIVE=yes\n", &s) == 0 && s.interactive,
+          "explicit interactive service keeps its tty");
+    CHECK(load("NAME=a\nEXEC=/bin/a\nINTERACTIVE=maybe\n", &s) < 0,
+          "invalid INTERACTIVE value rejected");
 
     CHECK(load("NAME=app\nEXEC=/bin/app\nREQUIRES=a, b ,c\n", &s) == 0 &&
           s.dependency_count == 3 && strcmp(s.dependency_storage[1], "b") == 0,

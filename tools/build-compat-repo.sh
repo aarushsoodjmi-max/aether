@@ -8,7 +8,8 @@ set -euo pipefail
 P="$(cd "$(dirname "$0")/.." && pwd)"; PM="$P/build/bin/aether-pm"; IMP="$P/tools/aether-import"
 RT="$P/build/compat/debs"; W="$P/build/compat/pkgwork"; REPO="$P/build/compat/repo"; KEYS="$P/build/keys"
 [[ -x "$PM" ]] || { echo "build aether-pm first (make)" >&2; exit 1; }
-[[ -d "$RT" && -d "$P/build/compat-tests" ]] || { echo "run: make compat-runtime compat-tests-build" >&2; exit 1; }
+CT="${AETHER_COMPAT_TESTS_OUT:-$P/build/compat-tests}"
+[[ -d "$RT" && -d "$CT" ]] || { echo "run: make compat-runtime compat-tests-build" >&2; exit 1; }
 mkdir -p "$KEYS"; [[ -f "$KEYS/dev.sec" ]] || "$PM" keygen "$KEYS/dev" >/dev/null
 rm -rf "$W" "$REPO"; mkdir -p "$W" "$REPO"
 GLIBC=glibc-2.39
@@ -32,7 +33,7 @@ mkdir -p "$W/aether-glibc-config/etc"
 install -m 0644 "$P/build/compat/runtime/usr/share/libc-bin/nsswitch.conf" "$W/aether-glibc-config/etc/nsswitch.conf"
 "$IMP" package --name aether-glibc-config --version 1.0 --libc none --summary "Aether name-service configuration (files, dns)" --tree "$W/aether-glibc-config" --out-dir "$REPO" --pm "$PM" --key "$KEYS/dev.sec"
 # the ELF-compat test programs
-mkdir -p "$W/aether-compat-tests/opt"; cp -a "$P/build/compat-tests" "$W/aether-compat-tests/opt/aether-compat"
+mkdir -p "$W/aether-compat-tests/opt"; cp -a "$CT" "$W/aether-compat-tests/opt/aether-compat"
 install -m 0755 "$P/tests/compat/run-all.sh" "$W/aether-compat-tests/opt/aether-compat/run-all.sh"
 "$IMP" package --name aether-compat-tests --version 1.0 --libc "$GLIBC" --summary "ELF-compat test programs" --tree "$W/aether-compat-tests" --out-dir "$REPO" --pm "$PM" --key "$KEYS/dev.sec" \
     --ignore-needs libaethermissing.so.9 --depends "libc6" --depends "libstdc++6" --depends "libgcc-s1" --depends "libc-bin" --depends "aether-glibc-config"

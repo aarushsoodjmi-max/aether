@@ -22,7 +22,7 @@ enum { DEV_KEYBOARD = 1, DEV_REL = 2, DEV_ABS = 4 };      /* capability bits */
 #define INPUT_MAX 16
 #define INPUT_FRAME_MAX 64
 typedef struct {
-    int fd; unsigned long dev; unsigned caps; char name[64];
+    int fd, seat_id; unsigned long dev; unsigned caps; char name[64];
     int abs_min[2], abs_max[2], abs_val[2];              /* absolute devices: range and the last known position */
     int btn_left_native;                                 /* the device itself reports BTN_LEFT (else BTN_TOUCH stands in for it) */
     /* frame being assembled */

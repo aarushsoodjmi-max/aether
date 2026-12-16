@@ -1,9 +1,11 @@
 # Current Stage
 
-## Phase 1 - Persistent system (implementation complete, unverified)
+## Phase 1 - Persistent system (project-owner status: complete)
+
+The project owner has declared Phase 1 complete. The evidence inventory below records the repository's test claims and remaining unverified hardware evidence; it does not revoke that project decision. No EliteBook hardware evidence is present in the repository.
 
 - Part 3 (P1.5 bootloader, P1.6 recovery entries, P1.7 `aether install`, P1.8 persistent state, P1.9 swap/zram) is **implemented and compiled; its test suites are written but have not been executed** (`docs/STATUS.md`). Do not read this as M1 reached.
-- Remaining before Phase 1 can be called done: run `make grub`, `make unit unit-san`, `sudo make integration`, `sudo KERNEL_FLAVOR=standin make qemu-install-test` (and with the own kernel) and fix what they find; record the EliteBook hardware evidence (`docs/evidence/phase1-elitebook-checklist.md`, procedure only).
+- Historical evidence checklist: `make grub`, `make unit unit-san`, `sudo make integration`, `sudo KERNEL_FLAVOR=standin make qemu-install-test` (and with the own kernel), and EliteBook hardware evidence (`docs/evidence/phase1-elitebook-checklist.md`, procedure only). The owner-declared completion and technical evidence are tracked separately.
 - Docs: `docs/boot.md`, `docs/install.md`, `docs/swap.md`.
 
 ## Phase 1 - earlier parts (Part 1 and Part 2)
@@ -14,5 +16,4 @@
   - P1.1: `tools/kernel-path.sh` makes the own kernel (`make kernel`) the default for all QEMU tests/tools; stand-in only via `KERNEL_FLAVOR=standin`; `config/kernel.fragment` builds the needed drivers in. The pinned 7.2.10 kernel built successfully; all 64 fragment options verified; own-kernel base boot passed 6/6. The module workaround is kept until the GUI suites run on the own kernel.
   - P1.3: fstab/definition mounts with fsck by PASS, read-only fallback, degraded state (`aether storage degraded`), orderly unmount at shutdown ordered through ASS; init also remounts the disk root read-only at poweroff. Unit 256 (+135), real-mount integration 80/0/0, own-kernel QEMU 42.
   - P1.4: `aether storage partition` / `mkfs` with dry-run default, explicit confirmation, root/mounted/swap/unnamed refusals, verified results; upstream tools pinned and built static.
-- Not done (Phase 1 remaining): bootloader (UEFI+BIOS), recovery boot entry, install-to-disk flow, persistent `/etc`/`/var`/`/home` layout, swap/zram activation, EliteBook hardware evidence (no record in `docs/evidence/`), GUI/compat suites re-run on this patch.
-- Exit criteria not met: not yet installable/bootable as a full installed system on UEFI+BIOS with recovery on real hardware.
+- Evidence gaps recorded in the roadmap: bootloader (UEFI+BIOS), recovery boot entry, install-to-disk flow, persistent `/etc`/`/var`/`/home` layout, swap/zram activation, EliteBook hardware evidence (no record in `docs/evidence/`), GUI/compat suites re-run on this patch. Refer to `docs/STATUS.md` for current test evidence.

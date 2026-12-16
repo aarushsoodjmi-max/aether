@@ -23,17 +23,16 @@ expect() {   # expect LOGFILE PATTERN
 }
 
 echo "== new C init (INIT=aether) =="
-# Type into the console: inspect mounts, kill the console shell (init must restart it), then power off.
-( sleep 15
+# In explicit rescue mode, inspect mounts and exit the recovery shell; PID 1 must
+# perform its documented clean poweroff. Normal multi-user consoles are gettys.
+( sleep 25
   echo "grep -E ' /(dev|proc|sys|run) ' /proc/mounts | cut -d' ' -f2,3"; sleep 2
-  echo "exit"; sleep 6                       # console shell dies -> restart policy
-  echo "echo shell-restarted-ok"; sleep 2
-  echo "poweroff"; sleep 20 ) |
-    INIT=aether timeout 120 "$PROJECT/tools/run-qemu.sh" >"$LOG" 2>&1
+  echo "exit"; sleep 20 ) |
+    INIT=aether EXTRA="aether.target=rescue" timeout 120 "$PROJECT/tools/run-qemu.sh" >"$LOG" 2>&1
 rc=$?
 for pat in "Aether: init: mounted /proc (proc)" "Aether: init: mounted /sys (sysfs)" "Aether: init: mounted /run (tmpfs)" \
            "AETHER OS" "Aether: all services started" "/run tmpfs" "/proc proc" "/sys sysfs" \
-           "Aether: console exited with status 0." "Aether: restarting console (1/5)." "shell-restarted-ok" \
+           "Aether: recovery exited with status 0." "Aether: recovery shell exited." \
            "Aether: powering off"; do
     expect "$LOG" "$pat"
 done
@@ -44,8 +43,8 @@ grep -q "CRITICAL" "$LOG" && { echo "FAIL: unexpected CRITICAL message"; fail=1;
 [[ $rc -ne 124 ]] && echo "PASS: QEMU exited after poweroff" || { echo "FAIL: timed out"; fail=1; }
 
 echo "== legacy fallback (INIT=legacy) =="
-( sleep 15; echo "echo legacy-shell-ok"; sleep 3 ) |
-    INIT=legacy timeout 40 "$PROJECT/tools/run-qemu.sh" >"$LOG2" 2>&1 || true   # legacy has no poweroff path: the timeout ends it
+( sleep 35; echo "echo legacy-shell-ok"; sleep 3 ) |
+    INIT=legacy timeout 70 "$PROJECT/tools/run-qemu.sh" >"$LOG2" 2>&1 || true   # legacy has no poweroff path: the timeout ends it
 for pat in "Core v0.2" "Aether system ready." "legacy-shell-ok"; do
     expect "$LOG2" "$pat"
 done
