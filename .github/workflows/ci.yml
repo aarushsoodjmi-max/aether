@@ -72,7 +72,7 @@ jobs:
           path: dl
           key: dl-${{ hashFiles('config/*.lock', 'checksums/sources.sha256') }}
       - run: tools/mirror.sh fetch build-dep source test-env
-      - run: tools/ci.sh qemu
+      - run: sudo -E env "PATH=$PATH" tools/ci.sh qemu     # test images get a root password at build time
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: logs-qemu, path: build/ci/ }

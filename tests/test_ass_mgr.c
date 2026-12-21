@@ -639,6 +639,8 @@ static void test_failure_recovery(void)
     sh("needsfix", "exec sleep 300", "REQUIRES=fixme\n");
     m = mk();
     op(ass_mgr_start, m, "buddy", e);
+    /* buddy must be up first: fixme can exhaust its restarts inside buddy's start grace period */
+    CHECK(wait_state(m, "buddy", ASS_RUNNING, 2000), "unrelated service is running before the failure");
     op(ass_mgr_start, m, "fixme", e);
     CHECK(wait_state(m, "fixme", ASS_FAILED, 3000), "service fails and exhausts its restarts");
     CHECK(S(m, "buddy") == ASS_RUNNING, "failure of one service does not disturb another");

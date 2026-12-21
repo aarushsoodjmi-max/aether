@@ -34,15 +34,18 @@ NAME=broken
 EXEC=/bin/no-such-program
 ENABLED=no
 D
+# These definitions replace the shipped ones, so bring the serial login (and the session daemon) along.
+cp "$PROJECT/config/ass/services/getty-ttyS0.service" "$PROJECT/config/ass/services/sessiond.service" "$TMP/defs/"
 # The normal image now starts getty/login on ttyS0. Give this disposable test
 # image a random root password and authenticate before sending ASS commands.
 ROOT_PASS="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 AETHER_ROOT_PASSWORD="$ROOT_PASS" IMAGE="$TMP/ass.cpio.gz" ROOT="$TMP/rootfs" ASS_SERVICES_DIR="$TMP/defs" "$PROJECT/tools/build-rootfs.sh" >/dev/null \
     || { unset ROOT_PASS; echo "FAIL: image build"; exit 1; }
 
-( sleep 12
-  echo root; sleep 1
-  echo "$ROOT_PASS"; sleep 3
+wait_for() { local i; for ((i = 0; i < 90; i++)); do grep -q -- "$1" "$LOG" 2>/dev/null && return 0; sleep 1; done; return 1; }
+( wait_for "login:"; sleep 1
+  echo root; wait_for "Password:"; sleep 1
+  echo "$ROOT_PASS"; sleep 8
   echo "assctl list"; sleep 1
   echo "assctl status web"; sleep 1
   echo "assctl stop db"; sleep 2
@@ -56,7 +59,7 @@ AETHER_ROOT_PASSWORD="$ROOT_PASS" IMAGE="$TMP/ass.cpio.gz" ROOT="$TMP/rootfs" AS
   echo "assctl events"; sleep 1
   echo "assctl check /etc/aether/ass/services"; sleep 1
   echo "poweroff"; sleep 20 ) |
-    KERNEL="$KERNEL" INITRD="$TMP/ass.cpio.gz" timeout 120 "$PROJECT/tools/run-qemu.sh" >"$LOG" 2>&1
+    KERNEL="$KERNEL" INITRD="$TMP/ass.cpio.gz" timeout 200 "$PROJECT/tools/run-qemu.sh" >"$LOG" 2>&1
 rc=$?
 unset ROOT_PASS
 [[ -n ${ASS_QEMU_LOG:-} ]] && cp "$LOG" "$ASS_QEMU_LOG"

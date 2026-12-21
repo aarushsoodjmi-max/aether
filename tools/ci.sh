@@ -51,7 +51,7 @@ job_lint() {
 }
 job_build()       { make -j"$(nproc)" all; }
 job_unit()        { make unit && make unit-san; }
-job_integration() { make -j"$(nproc)" all busybox >/dev/null && make grub >/dev/null && make integration pm-test; }   # grub: integration-boot/install need the pinned GRUB build
+job_integration() { make -j"$(nproc)" all busybox >/dev/null && make storage-tools grub >/dev/null && make integration pm-test; }   # grub: integration-boot/install need the pinned GRUB build
 job_qemu() {
     tools/setup-test-env.sh >/dev/null || return 1
     # CI provisions the Ubuntu stand-in, not an own kernel (make kernel takes far too long here): say so explicitly. A machine that has
@@ -60,9 +60,11 @@ job_qemu() {
         echo "ci: no own kernel built; running the QEMU suite on the pinned stand-in (KERNEL_FLAVOR=standin)"
         export KERNEL_FLAVOR=standin
     fi
+    # initramfs needs BusyBox, which `all` does not build
+    make -j"$(nproc)" all busybox >/dev/null || return 1
     make storage-tools qemu-test qemu-init-test qemu-ass-test qemu-core-test qemu-disk-test qemu-storage-test qemu-install-test
 }
-job_kernel() { make kernel && KERNEL_FLAVOR=own make qemu-test qemu-disk-test qemu-storage-test qemu-install-test; }
+job_kernel() { make kernel && make all busybox storage-tools && KERNEL_FLAVOR=own make qemu-test qemu-disk-test qemu-storage-test qemu-install-test; }
 job_compat()  { make compat-chroot-test compat-qemu-test; }
 job_gui()     { make gui-headless-test; }
 job_repro()   { tools/repro-check.sh; }
@@ -87,7 +89,7 @@ job_offline() {
         unshare -n bash -c 'lo_up() { ip link set lo up 2>/dev/null && return 0
                                 python3 -c "import fcntl,socket,struct;s=socket.socket();fcntl.ioctl(s,0x8914,struct.pack(\"16sH14x\",b\"lo\",0x1|0x40|0x8))" 2>/dev/null; }
                             lo_up   # a fresh namespace has loopback DOWN; a real offline machine does not
-                            make -j"$(nproc)" all busybox >/dev/null && make unit && make integration pm-test' )
+                            make -j"$(nproc)" all busybox >/dev/null && make storage-tools grub >/dev/null && make unit && make integration pm-test' )
 }
 job_all() { local rc=0 j; for j in lint build unit integration repro; do run_job "$j" "job_$j" || rc=1; done; return $rc; }
 

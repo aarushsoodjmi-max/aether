@@ -30,7 +30,8 @@ cat > "$TMP/fstab" <<'FST'
 /dev/vdc  /gone  ext4  defaults,nofail  0  2
 FST
 cat "$PROJECT/config/fstab" | grep -v '^#' | grep -v '^$' >> "$TMP/fstab" 2>/dev/null || true
-STORAGE_TOOLS=1 FSTAB="$TMP/fstab" IMAGE="$TMP/stor.cpio.gz" ROOT="$TMP/rootfs" "$PROJECT/tools/build-rootfs.sh" >/dev/null 2>"$TMP/build.err" \
+source "$PROJECT/tests/lib/serial_login.sh"
+AETHER_ROOT_PASSWORD="$ROOT_PASS" STORAGE_TOOLS=1 FSTAB="$TMP/fstab" IMAGE="$TMP/stor.cpio.gz" ROOT="$TMP/rootfs" "$PROJECT/tools/build-rootfs.sh" >/dev/null 2>"$TMP/build.err" \
     || { echo "FAIL: image build"; tail -5 "$TMP/build.err"; exit 1; }
 
 truncate -s 24M "$TMP/data.img"; "$BIN/mke2fs" -t ext4 -F -q -L data "$TMP/data.img"
@@ -39,7 +40,7 @@ E0="$(sha256sum "$TMP/blank.img" | cut -c1-16)"
 
 # ---- boot 1 --------------------------------------------------------------------------------------------------
 LOG1="$TMP/boot1.log"
-( sleep 16
+( serial_login "$LOG1"
   echo "echo M:fstab; aether storage fstab"; sleep 1
   echo "echo M:status; aether storage status"; sleep 1
   echo "echo M:mounts; grep -E ' /data ' /proc/mounts"; sleep 1
@@ -61,7 +62,7 @@ LOG1="$TMP/boot1.log"
   echo "echo M:after-stop; grep ' /data ' /proc/mounts || echo DATA-NOT-MOUNTED; aether log service stored | tail -n 8"; sleep 2
   echo "echo M:done"; sleep 1
   echo "poweroff"; sleep 25 ) |
-    KERNEL="$KERNEL" INITRD="$TMP/stor.cpio.gz" DISK="$TMP/data.img" DISK2="$TMP/blank.img" timeout 240 "$PROJECT/tools/run-qemu.sh" >"$LOG1" 2>&1
+    KERNEL="$KERNEL" INITRD="$TMP/stor.cpio.gz" DISK="$TMP/data.img" DISK2="$TMP/blank.img" timeout 280 "$PROJECT/tools/run-qemu.sh" >"$LOG1" 2>&1
 rc1=$?
 [[ $rc1 -ne 124 ]] && ok "boot 1: QEMU exited after poweroff (no timeout)" || bad "boot 1 timed out"
 expect "block-backed; left to aether-stored" "$LOG1" "real init deferred the block-backed fstab line to aether-stored (no fsck-less mount by PID 1)"
@@ -107,14 +108,14 @@ debugfs -w -R "ssv state 2" "$TMP/data.img" >/dev/null 2>&1; debugfs -w -R "set_
 cp "$TMP/data.img" "$TMP/probe.img"; "$BIN/e2fsck" -p "$TMP/probe.img" >/dev/null 2>&1; [[ $? -eq 4 ]] && ok "fixture: e2fsck -p refuses the damaged data disk (exit 4)" || bad "fixture not unrepairable"
 cp "$TMP/data.img" "$TMP/data.pre"
 LOG2="$TMP/boot2.log"
-( sleep 16
+( serial_login "$LOG2"
   echo "echo M:degraded; aether storage degraded; echo RC=\$?"; sleep 1
   echo "echo M:status; aether storage status"; sleep 1
   echo "echo M:mounts; grep -E ' /data ' /proc/mounts"; sleep 1
   echo "echo M:write; echo x > /data/y; echo WRITE-RC=\$?"; sleep 1
   echo "echo M:alive; echo BOOT-CONTINUED; aether service list | head -3"; sleep 1
   echo "poweroff"; sleep 25 ) |
-    KERNEL="$KERNEL" INITRD="$TMP/stor.cpio.gz" DISK="$TMP/data.img" DISK2="$TMP/blank.img" timeout 240 "$PROJECT/tools/run-qemu.sh" >"$LOG2" 2>&1
+    KERNEL="$KERNEL" INITRD="$TMP/stor.cpio.gz" DISK="$TMP/data.img" DISK2="$TMP/blank.img" timeout 280 "$PROJECT/tools/run-qemu.sh" >"$LOG2" 2>&1
 rc2=$?
 [[ $rc2 -ne 124 ]] && ok "boot 2: QEMU exited after poweroff (no timeout)" || bad "boot 2 timed out"
 expect "Aether: all services started" "$LOG2" "boot 2: the system still boots to the ready state with a failed-fsck disk"

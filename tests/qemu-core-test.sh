@@ -15,7 +15,10 @@ cp "$PROJECT/config/ass/services/devscan.service" "$TMP/defs/"
 printf 'NAME=worker\nEXEC=/bin/sh\nARG=-c\nARG=echo worker-up; exec sleep 4711\nSTART_GRACE_MS=100\n' > "$TMP/defs/worker.service"
 printf 'NAME=gui-only\nEXEC=/bin/sleep\nARG=4711\nWANTED_BY=graphical\nSTART_GRACE_MS=100\n' > "$TMP/defs/gui-only.service"
 printf 'NAME=crashy\nEXEC=/bin/sh\nARG=-c\nARG=echo crashy-boom; exit 1\nRESTART=never\nSTART_GRACE_MS=100\n' > "$TMP/defs/crashy.service"
-IMAGE="$TMP/core.cpio.gz" ROOT="$TMP/rootfs" ASS_SERVICES_DIR="$TMP/defs" "$PROJECT/tools/build-rootfs.sh" >/dev/null \
+# Boot 1 runs commands in a shell, which now needs a serial login: bring getty and sessiond, and set a one-off password.
+cp "$PROJECT/config/ass/services/getty-ttyS0.service" "$PROJECT/config/ass/services/sessiond.service" "$TMP/defs/"
+ROOT_PASS="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+AETHER_ROOT_PASSWORD="$ROOT_PASS" IMAGE="$TMP/core.cpio.gz" ROOT="$TMP/rootfs" ASS_SERVICES_DIR="$TMP/defs" "$PROJECT/tools/build-rootfs.sh" >/dev/null \
     || { echo "FAIL: image build"; exit 1; }
 
 fail=0
@@ -24,7 +27,10 @@ refute() { grep -qF -- "$1" "$2" && { echo "FAIL: $3 (found '$1')"; fail=1; } ||
 
 # ---- boot 1: default target ------------------------------------------------
 LOG1="$TMP/boot1.log"
-( sleep 14
+wait_for() { local i; for ((i = 0; i < 90; i++)); do grep -q -- "$1" "$LOG1" 2>/dev/null && return 0; sleep 1; done; return 1; }
+( wait_for "login:"; sleep 1
+  echo root; wait_for "Password:"; sleep 1
+  echo "$ROOT_PASS"; sleep 8
   echo "echo M:target; cat /run/aether/boot-target"; sleep 1
   echo "echo M:status; cat /run/aether/boot-status"; sleep 1
   echo "echo M:sysstatus; aether system status"; sleep 1
@@ -37,7 +43,7 @@ LOG1="$TMP/boot1.log"
   echo "echo M:ctl; aether service stop worker; aether service start worker; aether service list | grep worker"; sleep 2
   echo "echo M:diag; aether system diag -o /run/d.txt; echo DRC=\$?; wc -l /run/d.txt"; sleep 1
   echo "poweroff"; sleep 20 ) |
-    KERNEL="$KERNEL" INITRD="$TMP/core.cpio.gz" timeout 150 "$PROJECT/tools/run-qemu.sh" >"$LOG1" 2>&1
+    KERNEL="$KERNEL" INITRD="$TMP/core.cpio.gz" timeout 220 "$PROJECT/tools/run-qemu.sh" >"$LOG1" 2>&1
 rc1=$?
 expect "Aether: boot target: multi-user (config)" "$LOG1" "boot target selected and reported"
 expect "stage.services-start=" "$LOG1" "boot-status written with stages"

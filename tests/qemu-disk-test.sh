@@ -20,11 +20,17 @@ LOG1="$TMP/boot1.log"
 LOG2="$TMP/boot2.log"
 trap 'rm -rf -- "$TMP"' EXIT
 
+# Boot a private copy of the disk rootfs that has a root password, so the shell commands below can sign in (needs root).
+source "$PROJECT/tests/lib/serial_login.sh"
+cp -a "$PROJECT/build/rootfs-disk" "$TMP/rootfs"
+printf '%s\n' "$ROOT_PASS" | "$PROJECT/build/bin/aether" --root "$TMP/rootfs" user passwd root --stdin >/dev/null || { echo "FAIL: cannot set the root password"; exit 1; }
+ROOT="$TMP/rootfs" DISK="$DISK" "$PROJECT/tools/mk-disk-image.sh" >/dev/null || { echo "FAIL: disk image build"; exit 1; }
+
 fail=0
 expect() { local log="$1" pat="$2" name="$3"; grep -qF "$pat" "$log" && echo "PASS: $name" || { echo "FAIL: $name (missing '$pat')"; fail=1; }; }
 
 # Boot 1: handoff to disk root, write persistence marker, power off.
-( sleep 18
+( serial_login "$LOG1"
   echo "echo PERSIST_MARKER=phase1 > /var/lib/aether/persist-proof"
   echo "sync"
   echo "cat /var/lib/aether/persist-proof"
@@ -33,7 +39,7 @@ expect() { local log="$1" pat="$2" name="$3"; grep -qF "$pat" "$log" && echo "PA
   echo "echo M:rootgate2; aether storage mkfs ext4 /dev/vda --execute --confirm /dev/vda --wipe-existing; echo ROOTGATE2_RC=\$?"
   echo "poweroff"
   sleep 20 ) |
-    timeout 120 env KERNEL="$KERNEL" INITRD="$INITRD" DISK="$DISK" EXTRA="root=/dev/vda rootfstype=ext4"         "$PROJECT/tools/run-qemu.sh" >"$LOG1" 2>&1 || true
+    timeout 220 env KERNEL="$KERNEL" INITRD="$INITRD" DISK="$DISK" EXTRA="root=/dev/vda rootfstype=ext4"         "$PROJECT/tools/run-qemu.sh" >"$LOG1" 2>&1 || true
 
 expect "$LOG1" "Aether: init: mounted root" "initramfs mounted the persistent root"
 expect "$LOG1" "AETHER OS" "disk system booted (Aether banner)"
@@ -52,11 +58,11 @@ if command -v dumpe2fs >/dev/null; then
 fi
 
 # Boot 2: same disk, marker must persist.
-( sleep 18
+( serial_login "$LOG2"
   echo "cat /var/lib/aether/persist-proof"
   echo "poweroff"
   sleep 20 ) |
-    timeout 120 env KERNEL="$KERNEL" INITRD="$INITRD" DISK="$DISK" EXTRA="root=/dev/vda rootfstype=ext4"         "$PROJECT/tools/run-qemu.sh" >"$LOG2" 2>&1 || true
+    timeout 220 env KERNEL="$KERNEL" INITRD="$INITRD" DISK="$DISK" EXTRA="root=/dev/vda rootfstype=ext4"         "$PROJECT/tools/run-qemu.sh" >"$LOG2" 2>&1 || true
 
 expect "$LOG2" "Aether: init: mounted root" "boot 2 mounted persistent root"
 expect "$LOG2" "PERSIST_MARKER=phase1" "marker persisted across reboot"

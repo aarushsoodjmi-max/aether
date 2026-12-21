@@ -64,7 +64,7 @@ class Session:
             raise ValueError(pointer)
         args += (extra_args or [])
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.log, self.lock = [], threading.Lock()
+        self.log, self.partial, self.lock = [], "", threading.Lock()
         threading.Thread(target=self._reader, daemon=True).start()
         self.q = None
         self.W = self.H = 0
@@ -72,13 +72,16 @@ class Session:
 
     # ---- serial console / log -------------------------------------------------------------------------------
     def _reader(self):
-        for raw in iter(self.proc.stdout.readline, b""):
+        # read chunks, not lines: a prompt such as "aether login: " has no trailing newline
+        buf = b""
+        for chunk in iter(lambda: self.proc.stdout.read1(4096), b""):
+            *lines, buf = (buf + chunk).split(b"\n")
             with self.lock:
-                self.log.append(raw.decode("utf-8", "replace").rstrip("\r\n"))
+                self.log.extend(l.decode("utf-8", "replace").rstrip("\r") for l in lines)
+                self.partial = buf.decode("utf-8", "replace").rstrip("\r")
 
     def text(self):
-        with self.lock:
-            return "\n".join(self.log)
+        return self.text_since(0)
 
     def mark(self):
         with self.lock:
@@ -86,7 +89,7 @@ class Session:
 
     def text_since(self, mark):
         with self.lock:
-            return "\n".join(self.log[mark:])
+            return "\n".join(self.log[mark:] + [self.partial])
 
     def wait(self, pat, timeout=30, since=0):
         end = time.time() + timeout

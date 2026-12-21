@@ -42,6 +42,9 @@ want() { [[ " $STEPS " == *" $1 "* ]]; }
 
 LI_TMP="$(mktemp -d /tmp/aether-qinst-XXXXXX)"; chmod 755 "$LI_TMP"
 trap 'li_cleanup' EXIT
+source "$PROJECT/tests/lib/serial_login.sh"
+cp -a "$ROOTFS" "$LI_TMP/rootfs"; ROOTFS="$LI_TMP/rootfs"
+printf '%s\n' "$ROOT_PASS" | "$CLI" --root "$ROOTFS" user passwd root --stdin >/dev/null || { echo "FAIL: cannot set the root password"; exit 1; }
 IMG="$LI_TMP/aether.img"; M="$LI_TMP/m"; mkdir -p "$M"
 
 wait_for() {  # LOG PATTERN SECONDS
@@ -52,6 +55,8 @@ boot() {
     local name=$1 fw=$2 tmo=$3 log; shift 3; log="$LI_TMP/$name.log"; : > "$log"
     ( wait_for "$log" "Aether: all services started" "$tmo" || echo "# never became ready" >&2
       sleep 2
+      # recovery entries give a shell without a login; give getty a moment and sign in only if it asks
+      wait_serial "$log" "login:" 20 && serial_login "$log"
       for c in "$@"; do echo "$c"; sleep 1; done
       echo "poweroff"; sleep 30 ) |
         timeout $((tmo + 120)) env FIRMWARE="$fw" DISK="$IMG" MEM=512 "$PROJECT/tools/run-qemu-disk.sh" >"$log" 2>&1 || true
