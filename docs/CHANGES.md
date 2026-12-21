@@ -3,6 +3,23 @@
 > Counts quoted in the older sections below are snapshots from when each section was written. `docs/STATUS.md` is the single
 > authority on current test totals and evidence levels.
 
+## Phase 3 - EliteBook hardware bring-up (P3.1-P3.12)
+Evidence and limits: `STATUS.md` ("Phase 3"). Detail: `hardware.md`, `power.md`, `audio.md`, `hotplug.md`, `input.md`, `hardware-compat.md`, `storage.md`.
+
+| Task | Change |
+|---|---|
+| P3.1 | `src/gui/display.c` multi-head KMS (preferred mode per connector, CRTC assignment, atomic-ish reconfigure), `display_layout.{c,h}` planner, backlight in `src/power`; fragment +i915 fbdev ACPI video backlight; `config/firmware.lock` + `tools/stage-firmware.sh` (i915 DMC/GuC/HuC); `firmware` pin kind in `tools/lib/pins.sh` |
+| P3.2 | `src/gui/touchpad.{c,h}` gesture engine wired into `input.c` (`DEV_TOUCHPAD`), `hotkeys.{c,h}`, `config/input.conf`; fragment +i2c-hid LPSS pinctrl Synaptics Elan RMI4 multitouch |
+| P3.3 | `src/storage/smart.{c,h}` (SATA SG_IO, NVMe log page, FITRIM, weekly job in stored), transport/trim properties in `hw.c`; `aether storage smart|trim|removable` |
+| P3.4 | rfkill in `src/power`; `aether rfkill`; fragment +cfg80211 mac80211 iwlwifi iwlmvm e1000e; iwlwifi 8000C/8265 firmware pinned |
+| P3.5, P3.6, P3.8 | `src/power/power.{c,h}` + `powerd.c` (`aether-powerd`, `powerd.service`, `config/power.conf`); `aether power|thermal`; fragment +ACPI battery/AC/button/fan, thermal, cpufreq, pstate, idle, RAPL, suspend, hibernation |
+| P3.7 | `src/audio/audio.{c,h}` + `audiod.c` (`aether-audiod`, `audiod.service`); `aether audio`; fragment +HD-audio, codecs, USB audio |
+| P3.9 | fragment +UVC; video4linux class in discovery |
+| P3.10 | `src/hotplug` + `aether-hotplugd`, `src/storage/removable.c` (`usb-mount`, `usb-umount`, `removable`), shutdown unmount of `/media`, `aether usb|hotplug`; fragment +USB storage/UAS, MMC/RTSX, exFAT, NTFS3, ISO9660, UDF, USB Ethernet |
+| P3.11 | `hw.c`: power thermal backlight rfkill sound video usb classes, `hw_driver_status`; `aether hw [status|report|firmware]` (`src/cli/aether_hwctl.c`) |
+| P3.12 | `docs/hardware-compat.md` (empty template), `docs/evidence/phase3-elitebook-checklist.md` |
+| Common | `src/hwd/hwd_common.{c,h}`; Makefile targets; `tests/test_phase3.c`; kernel fragment 70 -> 156 options (`tests/test_kernel_config.sh` count updated, not weakened) |
+
 ## Phase 2 - authentication and privilege (P2.1-P2.10)
 Evidence and limits: `STATUS.md` ("Phase 2"). Detail: `authentication.md`, `privilege.md`, `seat.md`, `greeter-lock-runtime.md`.
 

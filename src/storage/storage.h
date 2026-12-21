@@ -57,6 +57,10 @@ int      storage_shutdown(Storage *st, FILE *log);
  * mount-all umount-all fsck partition mkfs). */
 const AipcService *storage_service(void);
 
+/* Phase 3: weekly TRIM of discard-capable SSDs (P3.3) and orderly unmount of removable media at shutdown (P3.10). */
+void     storage_trim_if_due(Storage *st, FILE *log);
+int      storage_removable_shutdown(Storage *st, FILE *log);
+
 /* ----------------------------------------------------- building blocks (unit-tested) */
 
 typedef struct {

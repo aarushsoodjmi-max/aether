@@ -16,13 +16,16 @@
 
 #include <stddef.h>
 
-#define HW_MAX_DEVICES   128
-#define HW_MAX_PROPS     14
+#define HW_MAX_DEVICES   192
+#define HW_MAX_PROPS     18
 #define HW_KEY_MAX       20
 #define HW_VAL_MAX       96
 #define HW_ID_MAX        40
 
-typedef enum { HW_BLOCK = 0, HW_NET, HW_INPUT, HW_GRAPHICS, HW_PCI, HW_CLASS_COUNT } HwClass;
+/* Phase 3 (P3.11) added power, thermal, backlight, rfkill, sound, video and usb. */
+typedef enum { HW_BLOCK = 0, HW_NET, HW_INPUT, HW_GRAPHICS, HW_PCI,
+               HW_POWER, HW_THERMAL, HW_BACKLIGHT, HW_RFKILL, HW_SOUND, HW_VIDEO, HW_USB,
+               HW_CLASS_COUNT } HwClass;
 
 typedef struct { char key[HW_KEY_MAX]; char val[HW_VAL_MAX]; } HwProp;
 
@@ -74,6 +77,11 @@ const HwDevice *hw_find(const HwInventory *inv, const char *name);
 int hw_format_text(const HwInventory *inv, unsigned classes, char *buf, size_t size);
 int hw_format_json(const HwInventory *inv, unsigned classes, char *buf, size_t size);
 int hw_format_device(const HwDevice *d, char *buf, size_t size);   /* "key: value" lines */
+
+/* Driver status (P3.11): "bound" (a driver is attached), "unbound" (bus device without a driver) or "n/a". */
+const char *hw_driver_status(const HwDevice *d);
+/* Count devices of a class that are unbound (PCI/USB devices the kernel saw but no driver claimed). */
+int hw_count_unbound(const HwInventory *inv, HwClass c);
 
 /* Exposed for tests */
 void hw_clean(char *s);             /* trim, replace control chars */

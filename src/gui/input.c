@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "input.h"
 #include "devopen.h"
+#include "touchpad.h"
+#include <stdlib.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13,6 +15,18 @@
 
 #define LONG_BITS (sizeof(long) * 8)
 static int test_bit(int bit, const unsigned long *a) { return (int)((a[(size_t)bit / LONG_BITS] >> ((size_t)bit % LONG_BITS)) & 1); }
+
+static TouchpadConfig g_tpcfg = { 1, 0, 400, 0, 1 };
+static long long g_last_key_ms;
+long long input_last_key_ms(void) { return g_last_key_ms; }
+void input_load_config(const char *path)
+{
+    FILE *f = fopen(path, "r"); char buf[2048]; size_t n;
+    touchpad_defaults(&g_tpcfg);
+    if (!f) return;
+    n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f);
+    touchpad_config_parse(buf, &g_tpcfg);
+}
 
 /* ---- coordinate conversion ---------------------------------------------------------------------------------- */
 int input_abs_scale(int v, int vmin, int vmax, int size)
@@ -40,6 +54,25 @@ static void classify(int fd, InDev *d)
     /* Absolute pointer: a tablet / touchscreen has X, Y and a button or touch. A touchpad (BTN_TOOL_FINGER) is NOT a
      * direct-pointing device: treating its finger coordinates as screen coordinates would make the pointer teleport,
      * so touchpads are refused rather than mishandled. */
+    /* Multitouch / single-touch touchpad: handled by the gesture engine, which turns it into relative motion, wheel and buttons. */
+    if (test_bit(EV_ABS, ev) && test_bit(EV_KEY, ev) && test_bit(BTN_TOOL_FINGER, key) && !test_bit(BTN_TOOL_PEN, key)) {
+        int mt = test_bit(ABS_MT_POSITION_X, abs) && test_bit(ABS_MT_POSITION_Y, abs);
+        int st = test_bit(ABS_X, abs) && test_bit(ABS_Y, abs);
+        struct input_absinfo ax, ay, am;
+        int major = 0;
+        if (mt || st) {
+            unsigned cx = mt ? ABS_MT_POSITION_X : ABS_X, cy = mt ? ABS_MT_POSITION_Y : ABS_Y;
+            if (ioctl(fd, EVIOCGABS(cx), &ax) == 0 && ioctl(fd, EVIOCGABS(cy), &ay) == 0 && ax.maximum > ax.minimum && ay.maximum > ay.minimum) {
+                if (mt && test_bit(ABS_MT_TOUCH_MAJOR, abs) && ioctl(fd, EVIOCGABS(ABS_MT_TOUCH_MAJOR), &am) == 0) major = am.maximum;
+                d->tp = malloc(sizeof *d->tp);
+                if (d->tp) {
+                    touchpad_init(d->tp, &g_tpcfg, ax.minimum, ax.maximum, ay.minimum, ay.maximum, ax.resolution, ay.resolution, major, mt);
+                    d->caps |= DEV_TOUCHPAD;
+                    return;
+                }
+            }
+        }
+    }
     if (test_bit(EV_ABS, ev) && test_bit(ABS_X, abs) && test_bit(ABS_Y, abs) && (test_bit(BTN_LEFT, key) || test_bit(BTN_TOUCH, key)) && !test_bit(BTN_TOOL_FINGER, key)) {
         struct input_absinfo ax, ay;
         if (ioctl(fd, EVIOCGABS(ABS_X), &ax) == 0 && ioctl(fd, EVIOCGABS(ABS_Y), &ay) == 0 && ax.maximum > ax.minimum && ay.maximum > ay.minimum) {
@@ -68,9 +101,9 @@ int input_rescan(Input *in)
         { int fl = fcntl(fd, F_GETFL); if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK); }       /* fds from the seat arrive as the seat opened them: make them non-blocking here */
         InDev *d = &in->d[in->n]; memset(d, 0, sizeof *d); d->fd = fd; d->seat_id = sid; d->dev = (unsigned long)st.st_rdev;
         classify(fd, d);
-        if (!d->caps) { gui_dev_close(fd, sid); continue; }          /* not a keyboard / mouse / tablet (power button, lid switch, touchpad, ...) */
+        if (!d->caps) { free(d->tp); d->tp = NULL; gui_dev_close(fd, sid); continue; }          /* not a keyboard / mouse / tablet (power button, lid switch, touchpad, ...) */
         in->n++; added++;
-        printf("aether-compositor: input %s: \"%s\" [%s%s%s]", e->d_name, d->name, d->caps & DEV_KEYBOARD ? "keyboard " : "", d->caps & DEV_REL ? "relative-pointer " : "", d->caps & DEV_ABS ? "absolute-pointer" : "");
+        printf("aether-compositor: input %s: \"%s\" [%s%s%s%s]", e->d_name, d->name, d->caps & DEV_KEYBOARD ? "keyboard " : "", d->caps & DEV_REL ? "relative-pointer " : "", d->caps & DEV_ABS ? "absolute-pointer " : "", d->caps & DEV_TOUCHPAD ? "touchpad" : "");
         if (d->caps & DEV_ABS) printf(" range x %d..%d y %d..%d", d->abs_min[0], d->abs_max[0], d->abs_min[1], d->abs_max[1]);
         printf("\n");
     }
@@ -82,10 +115,11 @@ void input_remove(Input *in, int idx)
     if (idx < 0 || idx >= in->n) return;
     printf("aether-compositor: input device \"%s\" removed\n", in->d[idx].name);
     gui_dev_close(in->d[idx].fd, in->d[idx].seat_id);
+    free(in->d[idx].tp);
     for (int i = idx; i + 1 < in->n; i++) in->d[i] = in->d[i + 1];
     in->n--;
 }
-void input_close(Input *in) { for (int i = 0; i < in->n; i++) gui_dev_close(in->d[i].fd, in->d[i].seat_id); in->n = 0; }
+void input_close(Input *in) { for (int i = 0; i < in->n; i++) { gui_dev_close(in->d[i].fd, in->d[i].seat_id); free(in->d[i].tp); } in->n = 0; }
 
 /* ---- event translation --------------------------------------------------------------------------------------- */
 static void frame_reset(InDev *d) { d->f_rx = d->f_ry = d->f_wheel = d->f_abs = d->f_n = 0; }
@@ -109,6 +143,10 @@ static void queue(InDev *d, InKind k, int code, int value)
 }
 int input_feed(InDev *d, const struct input_event *ev, InEvent *out, int max)
 {
+    if (ev->type == EV_KEY && ev->value == 1 && ev->code < BTN_MISC && (d->caps & DEV_KEYBOARD))
+        g_last_key_ms = (long long)ev->time.tv_sec * 1000 + ev->time.tv_usec / 1000;
+    if (d->tp)      /* touchpad: the gesture engine owns the whole device */
+        return touchpad_feed(d->tp, ev, (long long)ev->time.tv_sec * 1000 + ev->time.tv_usec / 1000, g_last_key_ms, out, max);
     switch (ev->type) {
     case EV_KEY:
         if (ev->code >= BTN_MISC && ev->code < BTN_JOYSTICK) queue(d, IN_BUTTON, ev->code, ev->value);

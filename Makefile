@@ -28,9 +28,9 @@ SAN     := -g -fsanitize=address,undefined
 export SOURCE_DATE_EPOCH ?= 0
 
 BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
-        $(B)/mkinitramfs $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(B)/aether-getty $(B)/aether-login $(B)/aether-priv $(B)/aether-dm $(GUIBINS)
+        $(B)/mkinitramfs $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(B)/aether-powerd $(B)/aether-audiod $(B)/aether-hotplugd $(B)/aether-getty $(B)/aether-login $(B)/aether-priv $(B)/aether-dm $(GUIBINS)
 
-.PHONY: all test unit unit-san ass-unit integration busybox storage-tools rootfs initramfs kernel qemu \
+.PHONY: firmware all test unit unit-san ass-unit integration busybox storage-tools rootfs initramfs kernel qemu \
         deps deps-status mirror mirror-verify check-pins check-wiring repro-check lint \
         qemu-test qemu-login-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-dm-initramfs gui-dm-qemu-test gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
         compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test qemu-storage-test qemu-install-test grub kernel-check clean distclean
@@ -96,9 +96,10 @@ AUTHINC := -Ibuild/deps/root/usr/include
 SODIUM  := build/deps/root/usr/lib/x86_64-linux-gnu/libsodium.a
 AUTHLIBS := $(AUTHSRC) src/ipc/aperm.c $(SODIUM)
 NETSRC  := src/netmgr/netmgr.c
-STORSRC := src/storage/storage.c src/storage/runner.c src/storage/fstab.c src/storage/gpt.c src/storage/fsck.c src/storage/partition.c
+STORSRC := src/storage/storage.c src/storage/runner.c src/storage/fstab.c src/storage/gpt.c src/storage/fsck.c src/storage/partition.c \
+           src/storage/removable.c src/storage/smart.c src/hwd/hwd_common.c
 REGSRC  := src/svcreg/svcreg.c src/pkg/sha256.c
-SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/storage/storage.h src/storage/storage_priv.h src/svcreg/svcreg.h src/pkg/sha256.h
+SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/storage/storage.h src/storage/storage_priv.h src/svcreg/svcreg.h src/pkg/sha256.h src/storage/smart.h src/hwd/hwd_common.h
 $(B)/aether-sessiond: src/users/sessiond.c src/seat/seat.c src/seat/seat.h $(USERSRC) $(IPCSRC) $(SYSHDR) $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) $(AUTHINC) -o $@ src/users/sessiond.c src/seat/seat.c $(USERSRC) $(IPCSRC) $(AUTHSRC) $(SODIUM)
 LOGINSRC := src/login/logincommon.c src/ipc/aipc.c src/ipc/aperm.c
@@ -116,6 +117,15 @@ $(B)/aether-netd: src/netmgr/netd.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(B)
 $(B)/aether-stored: src/storage/stored.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/storage/stored.c $(STORSRC) $(IPCSRC)
 
+# Phase 3 hardware daemons (docs/hardware.md): power/lid/thermal/brightness/rfkill, sound control, hotplug + USB automount.
+P3HDR   := src/hwd/hwd_common.h src/power/power.h src/audio/audio.h src/hotplug/hotplug.h src/hw/hw.h $(IPCHDR)
+$(B)/aether-powerd: src/power/powerd.c src/power/power.c src/hwd/hwd_common.c src/hw/hw.c $(IPCSRC) $(P3HDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw -o $@ src/power/powerd.c src/power/power.c src/hwd/hwd_common.c src/hw/hw.c $(IPCSRC)
+$(B)/aether-audiod: src/audio/audiod.c src/audio/audio.c src/hwd/hwd_common.c $(IPCSRC) $(P3HDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/audio/audiod.c src/audio/audio.c src/hwd/hwd_common.c $(IPCSRC) -lm
+$(B)/aether-hotplugd: src/hotplug/hotplugd.c src/hotplug/hotplug.c src/hwd/hwd_common.c $(IPCSRC) $(P3HDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/hotplug/hotplugd.c src/hotplug/hotplug.c src/hwd/hwd_common.c $(IPCSRC)
+
 # Phase 1 persistent system: bootloader (P1.5/P1.6), installer (P1.7), swap + zram (P1.9), persistent state (P1.8).
 BOOTSRC  := src/boot/boot_util.c src/boot/boot_conf.c src/boot/boot_render.c src/boot/boot_files.c src/boot/boot_grub.c src/boot/boot_cli.c
 BOOTHDR  := src/boot/boot.h
@@ -125,10 +135,10 @@ SWAPSRC  := src/storage/swap.c
 STATESRC := src/state/state.c src/core/alog.c
 P1HDR    := $(BOOTHDR) $(INSTHDR) src/storage/swap.h src/state/state.h src/core/alog.h
 P1SRC    := $(BOOTSRC) $(INSTSRC) $(SWAPSRC) $(STATESRC)
-CLISRC  := src/cli/aether.c src/cli/aether_sys.c src/hw/hw.c src/core/config.c src/core/config_edit.c src/core/service.c src/core/service_order.c $(ASSLIB) \
+CLISRC  := src/cli/aether.c src/cli/aether_sys.c src/cli/aether_hwctl.c src/hw/hw.c src/power/power.c src/audio/audio.c src/core/config.c src/core/config_edit.c src/core/service.c src/core/service_order.c $(ASSLIB) \
            $(USERSRC) $(NETSRC) $(STORSRC) $(REGSRC) $(IPCSRC) $(P1SRC)
-$(B)/aether: $(CLISRC) src/cli/aether_sys.h src/hw/hw.h $(ASSHDR) src/core/config.h src/core/service.h $(SYSHDR) $(P1HDR) $(AUTHHDR) $(SODIUM) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw $(AUTHINC) -o $@ $(CLISRC) src/auth/auth.c $(SODIUM)
+$(B)/aether: $(CLISRC) src/cli/aether_sys.h src/cli/aether_hwctl.h src/hw/hw.h src/power/power.h src/audio/audio.h $(ASSHDR) src/core/config.h src/core/service.h $(SYSHDR) $(P1HDR) $(AUTHHDR) $(SODIUM) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/hw $(AUTHINC) -o $@ $(CLISRC) src/auth/auth.c $(SODIUM) -lm
 
 $(B)/mkinitramfs: tools/mkinitramfs.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
@@ -152,8 +162,10 @@ GUIHDR := $(wildcard src/gui/*.h)
 GUIBINS := $(B)/aether-compositor $(B)/aether-shell $(B)/aether-settings $(B)/aether-notify $(B)/aether-terminal $(B)/aether-files $(B)/aether-greeter
 UICORE := $(GUISRC_COMMON) src/gui/ui.c
 
-$(B)/aether-compositor: src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(GUISRC_COMMON) $(GUIHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(GUISRC_COMMON) -lm
+# Phase 3 GUI additions: touchpad engine, multi-display layout, hardware hotkeys (these call powerd/audiod through aipc).
+GUIP3SRC := src/gui/touchpad.c src/gui/display_layout.c src/gui/hotkeys.c src/ipc/aipc.c src/ipc/aperm.c
+$(B)/aether-compositor: src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(GUISRC_COMMON) $(GUIP3SRC) $(GUIHDR) $(IPCHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/compositor.c src/gui/wm.c src/gui/display.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(GUISRC_COMMON) $(GUIP3SRC) -lm
 $(B)/aether-shell: src/gui/shell.c src/gui/appmeta.c src/gui/wallpaper.c src/gui/ctxmenu.c $(UICORE) $(GUIHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/shell.c src/gui/appmeta.c src/gui/wallpaper.c src/gui/ctxmenu.c $(UICORE) -lm
 $(B)/aether-settings: src/gui/settings.c $(UICORE) $(GUIHDR) | $(B)
@@ -163,10 +175,10 @@ $(B)/aether-notify: src/gui/notify.c $(UICORE) $(GUIHDR) | $(B)
 
 $(B)/aether-greeter: src/gui/greeter.c src/login/logincommon.c src/ipc/aipc.c src/ipc/aperm.c $(UICORE) $(GUIHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/greeter.c src/login/logincommon.c src/ipc/aipc.c src/ipc/aperm.c $(UICORE) -lm
-$(B)/aether-terminal: src/gui/terminal.c src/gui/term_vt.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) $(GUIHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/terminal.c src/gui/term_vt.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) -lm
-$(B)/aether-files: src/gui/files.c src/gui/fm_core.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) $(GUIHDR) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/files.c src/gui/fm_core.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) -lm
+$(B)/aether-terminal: src/gui/terminal.c src/gui/term_vt.c src/gui/input.c src/gui/touchpad.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) $(GUIHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/terminal.c src/gui/term_vt.c src/gui/input.c src/gui/touchpad.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) -lm
+$(B)/aether-files: src/gui/files.c src/gui/fm_core.c src/gui/input.c src/gui/touchpad.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) $(GUIHDR) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc/gui -o $@ src/gui/files.c src/gui/fm_core.c src/gui/input.c src/gui/touchpad.c src/gui/devopen.c src/seat/seat_client.c $(UICORE) -lm
 
 gui: $(GUIBINS)
 
@@ -292,7 +304,7 @@ $(T)/test_state: tests/test_state.c $(STATESRC) src/state/state.h $(C)/config.c 
 	$(CC) $(P1FLAGS) -o $@ tests/test_state.c $(STATESRC) $(C)/config.c src/ipc/aperm.c
 
 NEWTEST := $(T)/test_boot $(T)/test_install $(T)/test_swap $(T)/test_state $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg $(T)/test_auth $(T)/test_sessiond $(T)/test_seat $(T)/test_priv
-unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
+unit: $(NEWTEST) $(T)/test_phase3 $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
 	$(T)/test_alog
 	$(T)/test_bootstate
 	$(T)/test_config_edit
@@ -320,6 +332,7 @@ unit: $(NEWTEST) $(T)/test_service_order $(T)/test_service_load $(T)/test_config
 	$(T)/test_config
 	$(T)/test_pm_unit
 	$(T)/test_gui_unit
+	$(T)/test_phase3
 
 # unit-san: the whole unit suite rebuilt into build/test-san, with UBSan findings made fatal (the default
 # -fsanitize build only prints "runtime error" and carries on, so a plain `make unit` can hide undefined behaviour).
@@ -329,7 +342,13 @@ unit-san:
 unit-san: export UBSAN_OPTIONS = halt_on_error=1:print_stacktrace=1
 unit-san: export ASAN_OPTIONS = detect_leaks=1:strict_string_checks=1
 
-GUITEST_SRC := src/gui/gfx.c src/gui/font8x16.c src/gui/font.c src/gui/fontdata.c src/gui/icons.c src/gui/wallpaper.c src/gui/appmeta.c src/gui/proto.c src/gui/wm.c src/gui/input.c src/gui/devopen.c src/seat/seat_client.c src/gui/term_vt.c src/gui/fm_core.c src/gui/ctxmenu.c src/gui/ui.c
+GUITEST_SRC := src/gui/gfx.c src/gui/font8x16.c src/gui/font.c src/gui/fontdata.c src/gui/icons.c src/gui/wallpaper.c src/gui/appmeta.c src/gui/proto.c src/gui/wm.c src/gui/input.c src/gui/touchpad.c src/gui/devopen.c src/seat/seat_client.c src/gui/term_vt.c src/gui/fm_core.c src/gui/ctxmenu.c src/gui/ui.c
+# Phase 3 unit tests: hardware classes, power/audio/hotplug/SMART/touchpad/layout logic on fixtures (no hardware).
+P3TEST_SRC := src/hw/hw.c src/power/power.c src/audio/audio.c src/hotplug/hotplug.c src/gui/touchpad.c src/gui/display_layout.c src/gui/hotkeys.c \
+              src/cli/aether_hwctl.c $(STORSRC) $(IPCSRC)
+$(T)/test_phase3: tests/test_phase3.c $(P3TEST_SRC) $(P3HDR) $(SYSHDR) src/gui/touchpad.h src/gui/display_layout.h src/gui/hotkeys.h src/cli/aether_hwctl.h | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -Isrc/gui -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ tests/test_phase3.c $(P3TEST_SRC) -lm
+
 $(T)/test_gui_unit: tests/test_gui_unit.c $(GUITEST_SRC) $(GUIHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-result -Wno-misleading-indentation -Isrc/gui -fsanitize=address,undefined -o $@ tests/test_gui_unit.c $(GUITEST_SRC) -lm
 
@@ -452,3 +471,7 @@ clean:
 distclean: clean
 	rm -rf build/bin build/busybox-obj build/kernel build/kernel-obj \
 	       build/kernel-src build/logs
+
+# Phase 3: stage the pinned device firmware (config/firmware.lock) into build/firmware; build-rootfs.sh copies it into the image.
+firmware:
+	tools/stage-firmware.sh

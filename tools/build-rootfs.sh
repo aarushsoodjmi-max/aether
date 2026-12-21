@@ -33,6 +33,7 @@ esac
 for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aether" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
          "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-net" "$BIN/aether-pm" \
          "$BIN/aether-sessiond" "$BIN/aether-netd" "$BIN/aether-stored" \
+         "$BIN/aether-powerd" "$BIN/aether-audiod" "$BIN/aether-hotplugd" \
          "$BIN/aether-getty" "$BIN/aether-login" "$BIN/aether-priv"; do
     [[ -x "$f" ]] || { echo "missing $f (run 'make' / 'make busybox')" >&2; exit 1; }
 done
@@ -106,6 +107,23 @@ install -m 0755 "$BIN/assctl"         "$ROOT/bin/assctl"
 install -m 0755 "$BIN/aether-sessiond" "$ROOT/bin/aether-sessiond"
 install -m 0755 "$BIN/aether-netd"     "$ROOT/bin/aether-netd"
 install -m 0755 "$BIN/aether-stored"   "$ROOT/bin/aether-stored"
+# --- Phase 3: hardware daemons, their defaults, and firmware (docs/hardware.md) -------------------------------------------
+install -m 0755 "$BIN/aether-powerd"   "$ROOT/bin/aether-powerd"
+install -m 0755 "$BIN/aether-audiod"   "$ROOT/bin/aether-audiod"
+install -m 0755 "$BIN/aether-hotplugd" "$ROOT/bin/aether-hotplugd"
+mkdir -p "$ROOT/etc/aether/power.d/pre" "$ROOT/etc/aether/power.d/post" "$ROOT/var/lib/aether/power" "$ROOT/var/lib/aether/audio" "$ROOT/var/lib/aether/storage"
+chmod 0755 "$ROOT/etc/aether/power.d" "$ROOT/etc/aether/power.d/pre" "$ROOT/etc/aether/power.d/post"
+install -m 0644 "$PROJECT/config/power.conf"   "$ROOT/etc/aether/power.conf"
+install -m 0644 "$PROJECT/config/hotplug.conf" "$ROOT/etc/aether/hotplug.conf"
+install -m 0644 "$PROJECT/config/input.conf"   "$ROOT/etc/aether/input.conf"
+install -m 0644 "$PROJECT/config/storage.conf" "$ROOT/etc/aether/storage.conf"
+# Firmware blobs staged by tools/stage-firmware.sh (pinned, checksum-verified). Optional: a QEMU image needs none. Built-in drivers read
+# them from the initramfs, the persistent root keeps its own copy for late loads.
+if [[ -d "$PROJECT/build/firmware" ]] && compgen -G "$PROJECT/build/firmware/*" >/dev/null; then
+    mkdir -p "$ROOT/lib/firmware"; cp -a "$PROJECT/build/firmware/." "$ROOT/lib/firmware/"
+    echo "firmware: $(find "$ROOT/lib/firmware" -type f | wc -l) file(s) staged into the image" >&2
+elif [[ "${FIRMWARE:-0}" == 1 ]]; then echo "missing build/firmware (run tools/stage-firmware.sh)" >&2; exit 1
+fi
 # Upstream storage tools for fsck / GPT / mkfs (tools/build-storage-tools.sh; static, pinned). Optional so a plain image still builds
 # offline; STORAGE_TOOLS=1 makes their absence an error. stored finds them in /usr/sbin and reports "e2fsck is not installed" otherwise.
 for t in e2fsck mke2fs sfdisk mkswap mkfs.fat; do
@@ -188,6 +206,12 @@ if [[ "${COMPAT:-0}" == 1 ]]; then
 fi
 
 ensure_accounts
+# Setting passwords goes through the account tool, which only root may use on a root tree (offline `user create/passwd` are root-only).
+if [[ ( -n "${AETHER_ROOT_PASSWORD:-}" || -n "${AETHER_FIRST_USER:-}" ) && "$(id -u)" != 0 ]]; then
+    echo "AETHER_ROOT_PASSWORD / AETHER_FIRST_USER need this build to run as root:" >&2
+    echo "  sudo env AETHER_ROOT_PASSWORD=... AETHER_FIRST_USER=... AETHER_FIRST_USER_PASSWORD=... make rootfs initramfs" >&2
+    exit 1
+fi
 # Dev/test images only: set passwords at build time through the real tool (Argon2id), never by writing hashes by hand.
 if [[ -n "${AETHER_ROOT_PASSWORD:-}" ]]; then
     printf '%s\n' "$AETHER_ROOT_PASSWORD" | "$BIN/aether" --root "$ROOT" user passwd root --stdin >/dev/null \

@@ -57,7 +57,7 @@ out="$("$V" --expect-count 5 "$T/frag" "$T/good")"; rc=$?
 chk "verifier: --expect-count differing from the fragment -> exit 1 and says COUNT" bash -c "test $rc -eq 1 && grep -q 'COUNT the fragment has 4 options, expected 5' <<<'$out'"
 "$V" --expect-count x "$T/frag" "$T/good" >/dev/null 2>&1; rc=$?
 chk "verifier: --expect-count with a non-number -> exit 2" test $rc -eq 2
-chk "fragment: exactly 70 option lines (64 before P1.9 + 6 for zram and EFI)" test "$(grep -c '^CONFIG_' "$F")" -eq 70
+chk "fragment: exactly 156 option lines (64 before P1.9, +6 for zram and EFI, +86 for Phase 3 hardware)" test "$(grep -c '^CONFIG_' "$F")" -eq 156
 chk "fragment: zram and its compressor are built in" bash -c "grep -qx 'CONFIG_ZRAM=y' '$F' && grep -qx 'CONFIG_ZSMALLOC=y' '$F' && grep -qx 'CONFIG_ZRAM_BACKEND_LZO=y' '$F' && grep -qx 'CONFIG_CRYPTO_LZO=y' '$F'"
 chk "fragment: EFI and EFI_STUB are built in" bash -c "grep -qx 'CONFIG_EFI=y' '$F' && grep -qx 'CONFIG_EFI_STUB=y' '$F'"
 chk "fragment: no duplicate symbols" test -z "$(grep -oE '^CONFIG_[A-Z0-9_]+' "$F" | sort | uniq -d)"

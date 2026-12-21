@@ -42,14 +42,16 @@ fi
 
 mkdir -p "$OBJ" "$(dirname "$OUT")" "$PROJECT/build/logs"
 LOG="$PROJECT/build/logs/kernel.log"
-{
-    make -C "$KERNEL_SRC" O="$OBJ" x86_64_defconfig
-    "$KERNEL_SRC/scripts/kconfig/merge_config.sh" -m -O "$OBJ" "$OBJ/.config" "$PROJECT/config/kernel.fragment"
-    make -C "$KERNEL_SRC" O="$OBJ" olddefconfig
-    # merge_config/olddefconfig drop options with unmet dependencies without an error: prove every fragment line survived.
-    "$PROJECT/tools/check-kernel-config.sh" "$PROJECT/config/kernel.fragment" "$OBJ/.config"
-    make -C "$KERNEL_SRC" O="$OBJ" -j"$JOBS" bzImage
-} >"$LOG" 2>&1 || { echo "kernel build failed; see $LOG" >&2; tail -n 20 "$LOG" >&2; exit 1; }
+# NOTE: a command group on the left of `||` runs with `set -e` disabled, so every step that must be fatal is checked explicitly.
+# (Until Phase 3 the fragment verifier sat inside such a group, so a dropped option never failed the build.)
+fail() { echo "kernel build failed at: $1; see $LOG" >&2; tail -n 20 "$LOG" >&2; exit 1; }
+: >"$LOG"
+make -C "$KERNEL_SRC" O="$OBJ" x86_64_defconfig >>"$LOG" 2>&1 || fail "x86_64_defconfig"
+"$KERNEL_SRC/scripts/kconfig/merge_config.sh" -m -O "$OBJ" "$OBJ/.config" "$PROJECT/config/kernel.fragment" >>"$LOG" 2>&1 || fail "merge_config"
+make -C "$KERNEL_SRC" O="$OBJ" olddefconfig >>"$LOG" 2>&1 || fail "olddefconfig"
+# merge_config/olddefconfig drop options with unmet dependencies without an error: prove every fragment line survived.
+"$PROJECT/tools/check-kernel-config.sh" "$PROJECT/config/kernel.fragment" "$OBJ/.config" >>"$LOG" 2>&1 || fail "fragment verification (options were dropped: grep MISSING in the log)"
+make -C "$KERNEL_SRC" O="$OBJ" -j"$JOBS" bzImage >>"$LOG" 2>&1 || fail "bzImage"
 
 install -m 0644 "$OBJ/arch/x86/boot/bzImage" "$OUT"
 echo "Kernel built: $OUT"

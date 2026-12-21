@@ -1,0 +1,8 @@
+# Aether Phase 3 (P3.5/P3.6/P3.8): power, lid/button, sleep, thermal, brightness and rfkill service (aipc). Socket: /run/aether/ipc/powerd.sock (docs/power.md).
+NAME=powerd
+DESCRIPTION=Power, lid, sleep, thermal, brightness and rfkill service (aipc)
+TYPE=simple
+EXEC=/bin/aether-powerd
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user

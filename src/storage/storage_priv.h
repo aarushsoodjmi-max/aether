@@ -65,4 +65,17 @@ void stp_state_record(Storage *st, const char *target, const char *state, const 
 int  stp_partition_method(Storage *st, int argc, char **argv, AipcReply *r);
 int  stp_mkfs_method(Storage *st, int argc, char **argv, AipcReply *r);
 
+/* removable.c (Phase 3, P3.10): USB / removable mass-storage automount. Handlers of the "stored" service. */
+int  stp_h_usb_mount(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r);
+int  stp_h_usb_umount(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r);
+int  stp_h_removable(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r);
+/* Pure helpers (unit-tested). */
+int  stp_removable_label(const char *label, const char *devname, char *out, size_t sz);   /* safe mount directory name */
+/* mount(2) flags + data for a filesystem type on removable media; 0 and fills flags/data, -1 when the type is not allowed. */
+int  stp_removable_opts(const char *fstype, unsigned uid, unsigned gid, unsigned long *flags, char *data, size_t dsz, const char **mount_type);
+
+/* smart.c (Phase 3, P3.3): SMART health and TRIM. */
+int  stp_h_smart(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r);
+int  stp_h_trim(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r);
+
 #endif

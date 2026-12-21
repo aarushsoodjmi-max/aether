@@ -1,0 +1,9 @@
+# Aether Phase 3 (P3.10): kernel uevent listener: USB/removable automount through stored, display change record (aipc). Socket: /run/aether/ipc/hotplugd.sock (docs/hotplug.md).
+NAME=hotplugd
+DESCRIPTION=Hotplug events and removable-media automount (aipc)
+TYPE=simple
+EXEC=/bin/aether-hotplugd
+REQUIRES=stored
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user

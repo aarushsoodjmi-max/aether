@@ -1,0 +1,13 @@
+# Device firmware blobs (Phase 3, P3.11/P3.12), pinned. Fetched by tools/stage-firmware.sh into build/firmware, which
+# tools/build-rootfs.sh copies to /lib/firmware (so the initramfs carries them for built-in drivers).
+# Format: RELATIVE-PATH SOURCE-COMMIT SHA256 SIZE URL        (the path is where the kernel asks for the file under /lib/firmware)
+# Source: github.com/endlessm/linux-firmware, a mirror of the upstream linux-firmware tree; the commit below is its HEAD on 2026-12-18.
+# Proprietary redistributable blobs, NOT Aether code and NOT part of the reproducibility claim for the kernel: docs/hardware.md lists them
+# and their licences (the two LICENSE files below ship next to them). Add the files YOUR hardware asks for (`aether hw firmware` names them).
+i915/skl_dmc_ver1_27.bin                    15fadb6da305 d3b6dc1a39bb2aeb37a1179f2b4e8145c24986da78c533571a5712dc91ec3f61 8928 https://raw.githubusercontent.com/endlessm/linux-firmware/15fadb6da305801f74233d07602d174e58c4a611/i915/skl_dmc_ver1_27.bin
+i915/skl_guc_70.1.1.bin                     15fadb6da305 ccb6e2abf19a88c1ab0fc09f5340a6ff85d52548340031c4e04088d9fc9dc2ce 206208 https://raw.githubusercontent.com/endlessm/linux-firmware/15fadb6da305801f74233d07602d174e58c4a611/i915/skl_guc_70.1.1.bin
+i915/skl_huc_2.0.0.bin                      15fadb6da305 c7a1dce013050f823471de2cdc5f0170b1acf8c811ca8c8da41e35f526bcb1d7 136320 https://raw.githubusercontent.com/endlessm/linux-firmware/15fadb6da305801f74233d07602d174e58c4a611/i915/skl_huc_2.0.0.bin
+intel/iwlwifi/iwlwifi-8000C-36.ucode        15fadb6da305 479931721f5e168d69d67c297c11738acd75da390adb94f96030a1055f4cf57a 2425084 https://raw.githubusercontent.com/endlessm/linux-firmware/15fadb6da305801f74233d07602d174e58c4a611/intel/iwlwifi/iwlwifi-8000C-36.ucode
+intel/iwlwifi/iwlwifi-8265-36.ucode         15fadb6da305 1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56 2432528 https://raw.githubusercontent.com/endlessm/linux-firmware/15fadb6da305801f74233d07602d174e58c4a611/intel/iwlwifi/iwlwifi-8265-36.ucode
+LICENSES/LICENSE.i915                       15fadb6da305 8542aeabf2761935122d693561e16766ce1bcc2b0d003204f9040b7d6d929f2e 2080 https://raw.githubusercontent.com/endlessm/linux-firmware/15fadb6da305801f74233d07602d174e58c4a611/LICENSES/LICENSE.i915
+LICENSES/LICENCE.iwlwifi_firmware           15fadb6da305 16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5 2046 https://raw.githubusercontent.com/endlessm/linux-firmware/15fadb6da305801f74233d07602d174e58c4a611/LICENSES/LICENCE.iwlwifi_firmware

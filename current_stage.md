@@ -1,5 +1,11 @@
 # Current Stage
 
+## Phase 3 - EliteBook hardware bring-up (code complete for a first pass; nothing hardware-verified)
+
+- All twelve tasks have code (`docs/hardware.md` maps task -> files). Evidence: compiled, **171** new unit checks plus the existing suites pass (`make unit`); no integration, QEMU, kernel-build or hardware run. Phase 2 is treated as deferred, as instructed.
+- Before anything else on the laptop: `make firmware`, then `make kernel` and read the verifier: the fragment grew 70 -> 156 options and has never been built against 7.2.10.
+- Known gaps: no libinput (own touchpad engine), no sound server, laptop's Wi-Fi adapter unknown, hibernate only evaluated. Procedure for the hardware run: `docs/evidence/phase3-elitebook-checklist.md`.
+
 ## Phase 1 - Persistent system (project-owner status: complete)
 
 The project owner has declared Phase 1 complete. The evidence inventory below records the repository's test claims and remaining unverified hardware evidence; it does not revoke that project decision. No EliteBook hardware evidence is present in the repository.

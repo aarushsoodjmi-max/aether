@@ -2,7 +2,8 @@
 # Enumerates every pinned third-party artifact as tab-separated records:
 #   kind  name  version  algo  hash  size  filename  url[ url...]
 # kinds: build-dep (config/build-deps.lock), compat-runtime (config/compat-runtime.lock),
-#        source (checksums/sources.sha256 + config/source-urls.lock), test-env (config/test-env.lock)
+#        source (checksums/sources.sha256 + config/source-urls.lock), test-env (config/test-env.lock),
+#        firmware (config/firmware.lock: device firmware blobs, sha256)
 # Source this file; it needs lib/fetch.sh (af_name_from_url).
 [[ -n "${_AETHER_PINS_LIB:-}" ]] && return 0
 _AETHER_PINS_LIB=1
@@ -12,6 +13,7 @@ AP_ROOT="${AETHER_PIN_ROOT:-$AF_PROJECT}"
 AP_BUILD_DEPS_LOCK="${AETHER_BUILD_DEPS_LOCK:-$AP_ROOT/config/build-deps.lock}"
 AP_COMPAT_LOCK="${AETHER_COMPAT_LOCK:-$AP_ROOT/config/compat-runtime.lock}"
 AP_TESTENV_LOCK="${AETHER_TESTENV_LOCK:-$AP_ROOT/config/test-env.lock}"
+AP_FIRMWARE_LOCK="${AETHER_FIRMWARE_LOCK:-$AP_ROOT/config/firmware.lock}"
 AP_SOURCES_SUMS="${AETHER_SOURCES_SUMS:-$AP_ROOT/checksums/sources.sha256}"
 AP_SOURCES_URLS="${AETHER_SOURCES_URLS:-$AP_ROOT/config/source-urls.lock}"
 
@@ -24,11 +26,21 @@ _ap_deb_lock() { # _ap_deb_lock KIND FILE   (format: NAME VERSION SHA512 SIZE UR
     done < "$f"
 }
 
+_ap_firmware_lock() { # FILE   (format: RELPATH COMMIT SHA256 SIZE URL); the pin name is the relative path under /lib/firmware
+    local f="$1" name ver sha size url
+    [[ -f "$f" ]] || return 0
+    while read -r name ver sha size url; do
+        [[ -z "${name:-}" || "$name" == \#* ]] && continue
+        printf 'firmware\t%s\t%s\tsha256\t%s\t%s\t%s\t%s\n' "$name" "$ver" "$sha" "$size" "$(af_name_from_url "$url")" "$url"
+    done < "$f"
+}
+
 ap_pins() { # ap_pins [KIND...]   (no argument = all kinds)
-    local want=" ${*:-build-dep compat-runtime source test-env} "
+    local want=" ${*:-build-dep compat-runtime source test-env firmware} "
     [[ "$want" == *" build-dep "*      ]] && _ap_deb_lock build-dep      "$AP_BUILD_DEPS_LOCK"
     [[ "$want" == *" compat-runtime "* ]] && _ap_deb_lock compat-runtime "$AP_COMPAT_LOCK"
     [[ "$want" == *" test-env "*       ]] && _ap_deb_lock test-env       "$AP_TESTENV_LOCK"
+    [[ "$want" == *" firmware "*       ]] && _ap_firmware_lock           "$AP_FIRMWARE_LOCK"
     if [[ "$want" == *" source "* && -f "$AP_SOURCES_SUMS" ]]; then
         local hash file urls ufile rest
         while read -r hash file; do

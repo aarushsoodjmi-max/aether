@@ -32,4 +32,4 @@ Root programs authenticate in-process and then tell sessiond `authenticated=yes`
 ## Limitations
 * The rescue console (root shell on `/dev/console`) remains an **unauthenticated** root path. Normal multi-user boot no longer starts the legacy root console shell, but the explicit rescue target still does. This is not a secure recovery design.
 * No password history, no complexity classes beyond length, no PAM-compatible plug-in ABI (modules are compiled in).
-* Build-time `AETHER_ROOT_PASSWORD` / `AETHER_FIRST_USER_PASSWORD` exist for dev/test images only; they put a hash in the image.
+* Build-time `AETHER_ROOT_PASSWORD` / `AETHER_FIRST_USER` / `AETHER_FIRST_USER_PASSWORD` exist for dev/test images only; they put a hash in the image. **The build must run as root** (`sudo env AETHER_ROOT_PASSWORD=... AETHER_FIRST_USER=... AETHER_FIRST_USER_PASSWORD=... make rootfs initramfs`): the offline account tool refuses a normal user, and `build-rootfs.sh` now says so instead of failing with "no password given".

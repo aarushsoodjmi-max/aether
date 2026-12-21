@@ -457,7 +457,7 @@ static int cmd_device(int argc, char **argv)
             if (argv[i][0] == '-')
                 continue;
             if (hw_class_parse(argv[i], &c) != 0) {
-                fprintf(stderr, "aether: unknown device class '%s' (block net input graphics pci)\n", argv[i]);
+                fprintf(stderr, "aether: unknown device class '%s' (block net input graphics pci power thermal backlight rfkill sound video usb)\n", argv[i]);
                 return EX_USAGE;
             }
             classes |= 1u << c;

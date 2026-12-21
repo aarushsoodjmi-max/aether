@@ -18,7 +18,7 @@ typedef struct {
     int x0, x1, y0, y1;                              /* IN_ABS only: dx,dy are raw coordinates within [x0,x1] x [y0,y1] */
 } InEvent;
 
-enum { DEV_KEYBOARD = 1, DEV_REL = 2, DEV_ABS = 4 };      /* capability bits */
+enum { DEV_KEYBOARD = 1, DEV_REL = 2, DEV_ABS = 4, DEV_TOUCHPAD = 8 };      /* capability bits */
 #define INPUT_MAX 16
 #define INPUT_FRAME_MAX 64
 typedef struct {
@@ -28,6 +28,7 @@ typedef struct {
     /* frame being assembled */
     int f_rx, f_ry, f_wheel, f_abs, f_n; InEvent f_ev[INPUT_FRAME_MAX];
     int left_down;                                       /* last reported state of the primary button (for SYN_DROPPED resync) */
+    struct Touchpad *tp;                                 /* DEV_TOUCHPAD: the gesture engine (src/gui/touchpad.c); NULL otherwise */
 } InDev;
 typedef struct { InDev d[INPUT_MAX]; int n; } Input;
 
@@ -42,6 +43,10 @@ int input_feed(InDev *d, const struct input_event *ev, InEvent *out, int max);
 void input_dev_init_abs(InDev *d, int xmin, int xmax, int ymin, int ymax);   /* for tests and for rescan after EVIOCGABS */
 /* Scale a raw absolute coordinate to a pixel in [0, size-1]: rounds to nearest, monotonic, min -> 0 and max -> size-1. */
 int input_abs_scale(int v, int vmin, int vmax, int size);
+/* Touchpad settings (/etc/aether/input.conf: tap, natural_scroll, dwt_ms, speed, click_zones). Read once by the compositor before devices open. */
+void input_load_config(const char *path);
+/* Milliseconds timestamp of the last key press seen on any keyboard (disable-while-typing); 0 if none. */
+long long input_last_key_ms(void);
 int keycode_to_ascii(int keycode, int shift);               /* US layout; 0 if the key has no character */
 #define KMOD_SHIFT 1
 #define KMOD_CTRL 2

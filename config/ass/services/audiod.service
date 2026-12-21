@@ -1,0 +1,8 @@
+# Aether Phase 3 (P3.7): sound control service: mixer, jack routing, volume persistence (aipc). Socket: /run/aether/ipc/audiod.sock (docs/audio.md).
+NAME=audiod
+DESCRIPTION=Sound mixer and jack routing service (aipc)
+TYPE=simple
+EXEC=/bin/aether-audiod
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user

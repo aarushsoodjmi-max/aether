@@ -17,6 +17,6 @@ stored* and skipped by init's mounter, so there is one owner. `aether swap statu
 
 Setup writes `reset`, `comp_algorithm`, `disksize` under `/sys/block/zram0` and then `mkswap` + the `swapon` syscall with the priority. If zram is missing in the kernel, the
 service prints why and carries on with disk swap only. The kernel fragment now builds `ZRAM`, `ZSMALLOC`, `ZRAM_BACKEND_LZO`, `CRYPTO_LZO` in
-(70 options in total; `tools/check-kernel-config.sh --expect-count 70`). Algorithms other than lzo/lzo-rle need their compressor in the kernel; they are not added.
+(70 options at the time; Phase 3 raised the fragment to 152, see `hardware.md`; `tools/check-kernel-config.sh --expect-count 70`). Algorithms other than lzo/lzo-rle need their compressor in the kernel; they are not added.
 
 Not verified: a real zram setup (the stand-in kernel has `ZRAM=m` and the tests do not load modules), memory behaviour under pressure, suspend/hibernate (no resume= support).

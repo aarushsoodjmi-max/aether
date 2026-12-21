@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "aether_hwctl.h"
 #include "../boot/boot.h"
 #include "../install/install.h"
 #include "../ipc/aipc.h"
@@ -444,7 +445,8 @@ static int cmd_storage(const char *root, int argc, char **argv)
                            "define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME|/TARGET | umount NAME|/TARGET | \n"
                            "fstab | degraded | mount-all | umount-all | fsck NAME|/TARGET|/dev/X [--force] [--no-repair] [--timeout SEC] | \n"
                            "partition DEVICE [--bios-grub] [--esp SIZE] [--swap SIZE] [--home SIZE] [--execute --confirm DEVICE] [--wipe-existing] | \n"
-                           "mkfs ext4|esp|swap DEVICE [--label NAME] [--execute --confirm DEVICE] [--wipe-existing]";
+                           "mkfs ext4|esp|swap DEVICE [--label NAME] [--execute --confirm DEVICE] [--wipe-existing] | \n"
+                           "smart DEVICE | trim [MOUNTPOINT] | removable";
 
     if (strcmp(sub, "devices") == 0 && argc == 1)
         return do_call(&M_STOR, root, "devices", NULL, 0);
@@ -489,6 +491,12 @@ static int cmd_storage(const char *root, int argc, char **argv)
         return stor_long(root, "partition", argc - 1, argv + 1, 1);
     if (strcmp(sub, "mkfs") == 0 && argc >= 3)
         return stor_long(root, "mkfs", argc - 1, argv + 1, 2);
+    if (strcmp(sub, "smart") == 0 && argc == 2)                      /* Phase 3: SATA/NVMe health */
+        return call_with(&M_STOR, root, "smart", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "trim") == 0 && (argc == 1 || argc == 2))         /* Phase 3: discard free blocks on SSDs */
+        return argc == 1 ? do_call(&M_STOR, root, "trim", NULL, 0) : call_with(&M_STOR, root, "trim", NULL, 1, argv + 1, NULL);
+    if (strcmp(sub, "removable") == 0 && argc == 1)
+        return do_call(&M_STOR, root, "removable", NULL, 0);
     return usage_err(U);
 }
 
@@ -751,12 +759,14 @@ void aether_sys_usage(FILE *o)
         "          mount-all | umount-all | fsck NAME|/TARGET|/dev/X [--force] [--no-repair] [--timeout SEC]\n"
         "          partition DEVICE [--bios-grub] [--esp SIZE] [--swap SIZE] [--home SIZE] [--execute --confirm DEVICE] [--wipe-existing]   (dry run by default)\n"
         "          mkfs ext4|esp|swap DEVICE [--label NAME] [--execute --confirm DEVICE] [--wipe-existing]     (dry run by default)\n"
+        "          smart DEVICE | trim [MOUNTPOINT] | removable     (drive health, SSD TRIM, USB media; see `aether usb`)\n"
         "  boot status | entries | cmdline ... | default | timeout | root | serial | update-kernel | regenerate | install   (see `aether boot`)\n"
         "  swap status | on | off | zram-setup | zram-teardown | serve     (swap partitions from fstab, zram from zram.conf)\n"
         "  state init | status | rotate-logs [--max-kb N] [--keep N]     (persistent state, first boot, clean-shutdown record)\n"
         "  install TARGET --firmware bios|uefi|both --rootfs DIR --kernel FILE --initramfs FILE [...]   (dry run by default)\n"
         "  service available | register NAME | unregister NAME | check | sync\n"
         "  ipc list | ping SERVICE | methods SERVICE\n");
+    aether_hwctl_usage(o);
 }
 
 int aether_sys_command(const char *root, const char *cmd, int argc, char **argv)
@@ -772,6 +782,7 @@ int aether_sys_command(const char *root, const char *cmd, int argc, char **argv)
     if (strcmp(cmd, "network") == 0) return cmd_network(root, argc, argv);
     if (strcmp(cmd, "storage") == 0) return cmd_storage(root, argc, argv);
     if (strcmp(cmd, "ipc") == 0)     return cmd_ipc(root, argc, argv);
+    if ((rc = aether_hwctl_command(root, cmd, argc, argv)) >= 0) return rc;
     if ((rc = aether_boot_command(root, cmd, argc, argv)) >= 0) return rc;
     if ((rc = aether_swap_command(root, cmd, argc, argv)) >= 0) return rc;
     if ((rc = aether_state_command(root, cmd, argc, argv)) >= 0) return rc;

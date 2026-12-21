@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static Storage *g_st;
 static int g_automount = 1;
@@ -19,6 +20,18 @@ static void started(void *ctx)
     }
 }
 
+static void tick(void *ctx)
+{
+    static time_t last;
+    time_t now = time(NULL);
+
+    (void)ctx;
+    if (now - last >= 3600) {                 /* hourly check; the job itself runs at most weekly */
+        last = now;
+        storage_trim_if_due(g_st, stderr);
+    }
+}
+
 /* ASS stops services in reverse dependency order, so everything that REQUIRES=stored is already gone when SIGTERM arrives
  * here: this is the "ordered through ASS" part of the orderly unmount (docs/storage.md). */
 static void stopping(void *ctx)
@@ -26,6 +39,8 @@ static void stopping(void *ctx)
     int n;
 
     (void)ctx;
+    n = storage_removable_shutdown(g_st, stderr);
+    fprintf(stderr, "stored: %d removable filesystem(s) unmounted at shutdown\n", n);
     n = storage_shutdown(g_st, stderr);
     fprintf(stderr, "stored: %d filesystem(s) unmounted at shutdown\n", n);
 }
@@ -60,6 +75,8 @@ int main(int argc, char **argv)
     d.svc = storage_service();
     d.ctx = g_st;
     d.sock_mode = 0666;
+    d.tick_ms = 60000;
+    d.tick = tick;
     d.started = started;
     d.stopping = stopping;
     rc = aipc_daemon_run(&d, ipc);

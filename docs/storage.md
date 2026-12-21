@@ -103,3 +103,8 @@ See `STATUS.md` for counts. In short: unit-tested (ASan+UBSan, `-Werror`): 256 n
 ## Limitations
 
 No LVM/RAID/crypto, no udev-style hotplug automount, no network filesystems, no per-user mounts, no quota, no resize, no `fsck` for non-ext filesystems, no `PARTUUID=`, no MBR partitioning, no bootloader in stored itself (see `boot.md`). fsck runs in the daemon's thread (see Boot pass). The partition wrapper only creates a fresh table (it never edits an existing one). Image-file mode partitions the file; its partitions have no device nodes (attach with `losetup -P` on a kernel that scans GPT).
+
+## Phase 3 additions (P3.3, P3.10)
+- `aether storage smart DEVICE`: SATA via ATA SMART over SG_IO (READ DATA, RETURN STATUS), NVMe via the SMART/Health log page. Prints the drive's own verdict plus temperature, hours, cycles, reallocated/pending/uncorrectable sectors, wear, media errors, bytes written where the drive reports them. USB bridges without SAT, and drives with SMART off, answer with an error, not a guess. The parsers are unit-tested on fixtures; the ioctls have never run on a real drive.
+- `aether storage trim [MOUNTPOINT]` (root): `FITRIM` on mounted read-write ext4/xfs/btrfs/vfat/f2fs filesystems whose disk advertises discard. stored runs it itself at most weekly (`/etc/aether/storage.conf`: `trim = weekly|off`, last run in `/var/lib/aether/storage/last-trim`).
+- `aether storage removable`, `aether usb ...`: see `hotplug.md`.

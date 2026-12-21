@@ -2017,6 +2017,12 @@ static const AipcMethod kMethods[] = {
     { "fsck",        AIPC_ACL_ROOT, 1, 4, h_fsck,        "fsck TARGET|NAME|/dev/X [force] [no-repair] [timeout=SEC]" },
     { "partition",   AIPC_ACL_ROOT, 1, 8, h_partition,   "partition DEVICE [esp=SIZE] [swap=SIZE] [execute confirm=DEVICE] [wipe-existing] (dry run by default)" },
     { "mkfs",        AIPC_ACL_ROOT, 2, 7, h_mkfs,        "mkfs ext4|esp|swap DEVICE [label=NAME] [execute confirm=DEVICE] [wipe-existing] (dry run by default)" },
+    /* Phase 3 (P3.3, P3.10): drive health, TRIM, removable media */
+    { "smart",       AIPC_ACL_ANY,  1, 1, stp_h_smart,   "smart DEVICE: SMART health (SATA/NVMe)" },
+    { "trim",        AIPC_ACL_ROOT, 0, 1, stp_h_trim,    "trim [MOUNTPOINT]: discard free blocks of mounted read-write filesystems on SSDs" },
+    { "removable",   AIPC_ACL_ANY,  0, 0, stp_h_removable, "removable/USB media and where they are mounted" },
+    { "usb-mount",   AIPC_ACL_ANY,  1, 1, stp_h_usb_mount, "usb-mount DEVICE: mount removable media under /media (root or the active user)" },
+    { "usb-umount",  AIPC_ACL_ANY,  1, 2, stp_h_usb_umount, "usb-umount DEVICE|MOUNTPOINT [eject]: unmount (and power down) removable media" },
 };
 
 static const AipcService kService = { "stored", kMethods, sizeof(kMethods) / sizeof(kMethods[0]), 0 };

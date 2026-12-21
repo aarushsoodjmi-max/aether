@@ -14,6 +14,7 @@
 #include "display.h"
 #include "../seat/seat_client.h"
 #include "input.h"
+#include "hotkeys.h"
 #include "proto.h"
 #include "wm.h"
 #include <errno.h>
@@ -44,7 +45,9 @@ static long stat_compose, stat_commit;   /* full scene recomposes / client COMMI
 static long mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 /* Apply one normalised input event to the window manager. Keyboard keys and pointer buttons are told apart by InKind, never by
  * code range; relative motion is added, absolute positions are scaled to the display exactly once and then placed. */
-static int mod_ctrl, mod_alt, seat_active = 1;
+static int mod_ctrl, mod_alt, mod_super, seat_active = 1;
+static DisplayLayout want_layout = DL_AUTO;          /* what the user asked for (Super+P / aether display mode); DL_AUTO until then */
+static int layout_dirty;                             /* a layout change was requested: apply it in the main loop */
 /* Ctrl+Alt+F1..F12 asks the seat to change the foreground VT. It is handled here, before the window manager, so it works while the
  * screen is locked (the other session is then the active one and this one gets "disable"). Only with a seat; headless has none. */
 static int vt_hotkey(int code)
@@ -59,6 +62,15 @@ static void apply_input(const InEvent *e)
     if (e->kind == IN_KEY) {
         if (e->code == KEY_LEFTCTRL || e->code == KEY_RIGHTCTRL) mod_ctrl = e->value != 0;
         else if (e->code == KEY_LEFTALT || e->code == KEY_RIGHTALT) mod_alt = e->value != 0;
+        else if (e->code == KEY_LEFTMETA || e->code == KEY_RIGHTMETA) { mod_super = e->value != 0; }
+        else if (e->value != 0 && hotkey_map(e->code, mod_super) != HK_NONE && !(mod_ctrl && mod_alt)) {
+            HotkeyAction a = hotkey_map(e->code, mod_super);
+            if (e->value == 1 || hotkey_repeats(a)) {
+                if (a == HK_DISPLAY_CYCLE) { want_layout = display_layout_next(d.effective); layout_dirty = 1; }
+                else if (hotkey_run(a, NULL) != 0) fprintf(stderr, "aether-compositor: hotkey: the service did not take it (not running, or this session is not the active one)\n");
+            }
+            return;                                  /* a hardware key never reaches an application */
+        }
         else if (e->value == 1 && mod_ctrl && mod_alt && gui_seat_enabled() && vt_hotkey(e->code)) {
             if (seat_client_switch_vt(vt_hotkey(e->code)) < 0) fprintf(stderr, "aether-compositor: VT switch refused: %s\n", seat_client_error());
             return;
@@ -224,6 +236,51 @@ static void ctl_read(void)
     if (ctl_len >= sizeof ctl_buf - 1) ctl_len = 0;
 }
 
+/* ---- displays: hotplug, layout switching (Phase 3, P3.1/P3.10) ------------------------------------------------------------ */
+static int lid_is_closed(void)
+{
+    FILE *f = fopen("/run/aether/power/state", "r"); char ln[96]; int closed = 0;
+    if (!f) return 0;
+    while (fgets(ln, sizeof ln, f)) if (!strncmp(ln, "lid=closed", 10)) closed = 1;
+    fclose(f); return closed;
+}
+static void write_display_state(void)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR"); char path[220], buf[1024];
+    if (!rt || d.headless) return;
+    snprintf(path, sizeof path, "%s/aether-display-state", rt);
+    display_describe(&d, buf, sizeof buf);
+    FILE *f = fopen(path, "w"); if (f) { fputs(buf, f); fclose(f); }
+}
+/* Once a second: a layout request (file in XDG_RUNTIME_DIR written by `aether display mode`), a lid change, or a monitor plugged or unplugged. */
+static void display_housekeeping(void)
+{
+    static time_t last; static time_t req_mtime; static int last_lid = -1;
+    time_t now = time(NULL); const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (d.headless || now == last) return;
+    last = now;
+    if (rt) {
+        char path[220], txt[32]; struct stat st;
+        snprintf(path, sizeof path, "%s/aether-display-request", rt);
+        if (stat(path, &st) == 0 && st.st_mtime != req_mtime) {
+            FILE *f = fopen(path, "r"); DisplayLayout l;
+            req_mtime = st.st_mtime;
+            if (f) { if (fgets(txt, sizeof txt, f)) { txt[strcspn(txt, "\n")] = 0; if (display_layout_parse(txt, &l) == 0) { want_layout = l; layout_dirty = 1; } else fprintf(stderr, "aether-compositor: unknown display mode '%s'\n", txt); } fclose(f); }
+        }
+    }
+    int lid = lid_is_closed();
+    if (lid != last_lid) { if (last_lid >= 0) layout_dirty = 1; last_lid = lid; }
+    if (!seat_active) return;                                  /* the seat took the display away: never touch it */
+    if (layout_dirty || display_outputs_changed(&d)) {
+        char err[200]; int r = display_set_layout(&d, want_layout, lid, err, sizeof err); layout_dirty = 0;
+        if (r < 0) { fprintf(stderr, "aether-compositor: display change failed: %s (previous setup kept)\n", err); return; }
+        if (r == 1) { if (alloc_surfaces(d.w, d.h) != 0) { quit = 1; return; } wm_resize_screen(&wm, d.w, d.h); }
+        wm.dirty = 1; wm.cursor_dirty = 1;
+        { char buf[512]; display_describe(&d, buf, sizeof buf); printf("aether-compositor: displays changed: %s", buf); }
+        write_display_state();
+    }
+}
+
 int main(int argc, char **argv)
 {
     char sockbuf[160]; const char *sockpath = proto_display_path(sockbuf, sizeof sockbuf), *ctlpath = NULL;
@@ -244,6 +301,7 @@ int main(int argc, char **argv)
     if (headless) { if (hw > AETHER_MAX_WIN_W || hh > AETHER_MAX_WIN_H || display_open_headless(&d, hw, hh) != 0) { fprintf(stderr, "aether-compositor: headless display failed\n"); return 1; } }
     else if (display_open(&d, err, sizeof err) != 0) { fprintf(stderr, "aether-compositor: display: %s\n", err); return 1; }
     printf("aether-compositor: display %dx%d via %s, driver=%s card=%s\n", d.w, d.h, headless ? "software framebuffer" : "KMS dumb buffer", d.driver, d.card);
+    if (!no_input) input_load_config("/etc/aether/input.conf");
     Input in; memset(&in, 0, sizeof in); int nin = no_input ? 0 : input_open(&in);
     printf("aether-compositor: %d input device(s)\n", nin);
     printf("aether-compositor: pointer: relative devices add counts, absolute devices (tablets) are scaled once to the %dx%d display\n", d.w, d.h);
@@ -264,12 +322,13 @@ int main(int argc, char **argv)
     umask(um); printf("aether-compositor: listening on %s\n", sockpath);
     { struct sigaction nc; memset(&nc, 0, sizeof nc); nc.sa_handler = SIG_DFL; nc.sa_flags = SA_NOCLDWAIT; sigaction(SIGCHLD, &nc, NULL); }   /* the locker we respawn is never waited for */
     long last_locker = 0;
-    render();
+    render(); write_display_state();
     time_t last_scan = time(NULL); int last_ws = wm.ws;
     while (!quit) {
         if (!no_input && seat_active && time(NULL) != last_scan) {                                  /* hotplug: devices may appear later (psmouse probes asynchronously) */
             last_scan = time(NULL); int added = input_rescan(&in); if (added) printf("aether-compositor: %d input device(s) attached (now %d)\n", added, in.n);
         }
+        display_housekeeping();
         struct pollfd pf[4 + MAX_CLIENTS + INPUT_MAX]; int n = 0, kind[4 + MAX_CLIENTS + INPUT_MAX], ref[4 + MAX_CLIENTS + INPUT_MAX];
         pf[n] = (struct pollfd){ ls, POLLIN, 0 }; kind[n] = 0; ref[n++] = 0;
         if (ctl_listen >= 0) { pf[n] = (struct pollfd){ ctl_listen, POLLIN, 0 }; kind[n] = 3; ref[n++] = 0; }
