@@ -1,25 +1,55 @@
 # Current Stage
 
-## Phase 3 - EliteBook hardware bring-up (code complete for a first pass; nothing hardware-verified)
+## Current evidence snapshot (2026-12-21)
 
-- All twelve tasks have code (`docs/hardware.md` maps task -> files). Evidence: compiled, **171** new unit checks plus the existing suites pass (`make unit`); no integration, QEMU, kernel-build or hardware run. Phase 2 is treated as deferred, as instructed.
-- Before anything else on the laptop: `make firmware`, then `make kernel` and read the verifier: the fragment grew 70 -> 156 options and has never been built against 7.2.10.
-- Known gaps: no libinput (own touchpad engine), no sound server, laptop's Wi-Fi adapter unknown, hibernate only evaluated. Procedure for the hardware run: `docs/evidence/phase3-elitebook-checklist.md`.
+The authoritative dependency-ordered roadmap is `DEV_STAGES.md`. Evidence is recorded in
+`docs/STATUS.md`; implementation is not equivalent to QEMU or hardware verification.
 
-## Phase 1 - Persistent system (project-owner status: complete)
+### Phase 0 - baseline hardening
 
-The project owner has declared Phase 1 complete. The evidence inventory below records the repository's test claims and remaining unverified hardware evidence; it does not revoke that project decision. No EliteBook hardware evidence is present in the repository.
+The repository contains the pinning, mirror, offline-build, CI and reproducibility tooling.
+The current evidence and remaining CI/remote-CI caveats are recorded in `docs/STATUS.md`.
+Do not infer that every CI job is green merely because the local build or unit tests pass.
 
-- Part 3 (P1.5 bootloader, P1.6 recovery entries, P1.7 `aether install`, P1.8 persistent state, P1.9 swap/zram) is **implemented and compiled; its test suites are written but have not been executed** (`docs/STATUS.md`). Do not read this as M1 reached.
-- Historical evidence checklist: `make grub`, `make unit unit-san`, `sudo make integration`, `sudo KERNEL_FLAVOR=standin make qemu-install-test` (and with the own kernel), and EliteBook hardware evidence (`docs/evidence/phase1-elitebook-checklist.md`, procedure only). The owner-declared completion and technical evidence are tracked separately.
-- Docs: `docs/boot.md`, `docs/install.md`, `docs/swap.md`.
+### Phase 1 - persistent system
 
-## Phase 1 - earlier parts (Part 1 and Part 2)
+The project owner has declared Phase 1 complete. The repository contains the own-kernel
+path, disk-root handoff, storage management, partition/format wrappers, bootloader and
+install/recovery/swap work. The level of evidence differs by item: the disk-root and
+storage paths have QEMU evidence; the later install/bootloader/recovery paths have
+separate integration/QEMU tests and must be judged by their latest actual run. See
+`docs/STATUS.md` and `docs/install.md`. Do not silently equate the owner-declared phase
+status with the M1 exit criteria or hardware verification.
 
-- Status: **Part 1 (disk root handoff) and Part 2 (P1.1 own-kernel default, P1.3 real storage management, P1.4 partition/format wrappers) implemented and own-kernel QEMU-tested**; Phase 1 is not complete.
-- Part 1 (QEMU-tested): initramfs -> `switch_root` to an ext4 disk root (`root=`, `rootfstype=`, UUID/LABEL/PARTUUID), `tools/mk-disk-image.sh`, `run-qemu.sh DISK=`. `tests/qemu-disk-test.sh` passes **13/13** on the own kernel; the image builder now normalizes filesystem ownership to root so ASS accepts its service definitions.
-- Part 2:
-  - P1.1: `tools/kernel-path.sh` makes the own kernel (`make kernel`) the default for all QEMU tests/tools; stand-in only via `KERNEL_FLAVOR=standin`; `config/kernel.fragment` builds the needed drivers in. The pinned 7.2.10 kernel built successfully; all 64 fragment options verified; own-kernel base boot passed 6/6. The module workaround is kept until the GUI suites run on the own kernel.
-  - P1.3: fstab/definition mounts with fsck by PASS, read-only fallback, degraded state (`aether storage degraded`), orderly unmount at shutdown ordered through ASS; init also remounts the disk root read-only at poweroff. Unit 256 (+135), real-mount integration 80/0/0, own-kernel QEMU 42.
-  - P1.4: `aether storage partition` / `mkfs` with dry-run default, explicit confirmation, root/mounted/swap/unnamed refusals, verified results; upstream tools pinned and built static.
-- Evidence gaps recorded in the roadmap: bootloader (UEFI+BIOS), recovery boot entry, install-to-disk flow, persistent `/etc`/`/var`/`/home` layout, swap/zram activation, EliteBook hardware evidence (no record in `docs/evidence/`), GUI/compat suites re-run on this patch. Refer to `docs/STATUS.md` for current test evidence.
+### Phase 2 - authentication and privilege
+
+Authentication, password hashing, session lifecycle, privilege policy, seat handling,
+display manager, greeter, per-user runtime and basic lock code exist. The serial login
+path has QEMU evidence. The full graphical display-manager cold boot, authenticated
+non-root desktop path, isolated privilege separation, lock/unlock rendering and actual
+device revocation still need their dedicated end-to-end evidence. Phase 2 exit criteria
+are not demonstrated; see `docs/STATUS.md` and `docs/greeter-lock-runtime.md`.
+
+### Phase 3 - EliteBook hardware bring-up
+
+P3.1-P3.12 have an implementation and unit-test coverage. The Linux 7.2.10 kernel had previously been built. The later correction to the kernel
+fragment verifier was config-checked against the 7.2.10 source; a full rebuild with that
+final corrected fragment is not yet evidenced. A 2026-12-20 QEMU smoke boot observed `powerd`, `audiod`,
+`hotplugd`, `stored`, `sessiond`, `netd` and `swap` running under ASS; selected hardware,
+power, hotplug, USB and display CLI queries responded. This proves daemon startup and
+command plumbing only. It does not prove battery, backlight, physical USB, sound output,
+SMART/TRIM, suspend/resume, touchpad, i915 or other laptop hardware behaviour.
+
+**M2 is not reached. No Phase 3 hardware test has been recorded.** QEMU follow-up work
+should use an emulated Intel HDA device and removable USB disk, then the remaining
+hardware-specific checks must be performed on the EliteBook. See `docs/hardware.md`,
+`docs/audio.md`, `docs/hotplug.md`, `docs/power.md` and `docs/hardware-compat.md`.
+
+### QEMU entry points
+
+- `aqemu`: authenticated graphical session through Aether's display manager.
+- `aqemu text`: serial/text boot.
+- `aqemu usb`: graphical session with a virtual removable USB disk.
+- `aether-test`: automated build, unit, integration, compatibility and QEMU regression suites.
+
+See `docs/qemu-testing.md` for manual smoke commands and QEMU limitations.

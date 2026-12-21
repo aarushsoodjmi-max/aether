@@ -29,7 +29,7 @@ that were true when written; where they differ from this file, this file is righ
 * QEMU evidence: full `tools/ci.sh qemu` run passed earlier in this session (`ALL PASSED` in `/tmp/aether-qemu-ci.log`, covering boot/init/ass/core/rescue; that invocation ended with a stray shell line from an in-progress script edit, but the suite output was PASS). Afterward, clean `ci qemu` reruns hit intermittent timing flakes in `qemu-boot-test`/`qemu-init-test` legacy under load (`missing heartbeat: running`/`legacy-shell-ok` timeout), while standalone `tests/qemu-boot-test.sh` passed and `tests/qemu-core-test.sh` passed its checks (`PASS: clean poweroff`, `PASS: QEMU exited after poweroff (rescue)`; log contained 2 FAIL lines for `stage.services-start=`/`stage.runtime-dirs=` in that rerun). Treat QEMU as previously passing in this session but not cleanly re-green on the final rerun; rerun on a quiet host for closure-grade QEMU evidence.
 * Not closed/verified: CI green on remote is not verified from this environment. P0.5 EliteBook hardware evidence remains owner-reported/unrecorded (no `docs/evidence/` record) — do not treat hardware as tested. *(The sentence "Phase 1 work not started" that stood here was already stale: Phase 1 Part 1, the initramfs-to-disk root handoff, existed, and Phase 1 Part 2 is recorded in the next section.)*
 
-## Phase 3 - EliteBook hardware bring-up (P3.1-P3.12): implemented, compiled, unit-tested; NOT hardware-, QEMU- or integration-tested
+## Phase 3 - EliteBook hardware bring-up (P3.1-P3.12): implemented, compiled, unit-tested; QEMU service-start smoke-tested; NOT hardware-tested
 Written in one session; the owner asked for code first and testing later. Detail and limits: `hardware.md`, `power.md`, `audio.md`, `hotplug.md`, `input.md`, `hardware-compat.md`.
 * **Measured in this session** (x86-64 container, gcc, no KVM, no hardware): the new/changed C files build clean under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror` through the real Makefile
   (`aether`, `aether-powerd`, `aether-audiod`, `aether-hotplugd`, `aether-stored`, `aether-compositor`, `aether-terminal`, `aether-files`); `tests/test_phase3.c` (new, ASan+UBSan): **171 checks pass**
@@ -37,8 +37,8 @@ Written in one session; the owner asked for code first and testing later. Detail
   ATA/NVMe SMART parsers, removable-media policy, touchpad gestures on synthetic events, display layout planner, hotkey map, firmware-failure scan); `make unit` exits 0 including the existing suites (GUI unit 509/509);
   `tools/check-pins.sh`: OK, 112 pins (12 new: the firmware lock; files downloaded and SHA-256 verified by `tools/stage-firmware.sh`); `tests/test_kernel_config.sh` 40/0 (the stand-in name check was **skipped**: no stand-in config staged);
   `tests/test_fetch.sh` 36/0. The `aether hw`, `power status`, `rfkill`, `audio cards` read commands were run once on this container's /sys (nothing useful there: no battery, backlight, sound or radios).
-* **Not run:** integration tests, QEMU tests, `make kernel` (**the 156-option fragment has never been built; expect renamed or dropped symbols**), `make unit-san`, the integration/QEMU suites of earlier phases (no regression run beyond `make unit`),
-  any daemon end to end (no IPC round trip of powerd/audiod/hotplugd/new stored methods was exercised), compositor multi-display and touchpad code against real DRM/evdev, SMART/NVMe/FITRIM ioctls, SG_IO, ALSA ioctls, suspend, hibernate, uevents.
+* **QEMU evidence (2026-12-20):** the own-kernel guest booted with an authenticated account; `powerd`, `audiod`, `hotplugd`, `stored`, `sessiond`, `netd` and `swap` were observed running under ASS with zero restarts. Their sockets/runtime state were present, and the guest `aether hw`, `power status`, `hotplug status/events`, `usb list` and `display status` commands responded. This is a service-start/CLI smoke test, **not** end-to-end proof of the hardware operations. The guest had no emulated audio or removable USB device in that run.
+* **Still unverified:** QEMU end-to-end tests for audio with an emulated HDA device and removable USB storage; actual battery/backlight/rfkill/touchpad/suspend/resume, SMART/TRIM and ALSA codec behaviour on the EliteBook; real DRM/i915 and external-display paths. The later test runs below record kernel build and test outcomes; do not use the older “not run” list as current status.
 * **Hardware-tested:** nothing. `docs/hardware-compat.md` is an empty template; `docs/evidence/phase3-elitebook-checklist.md` is a procedure. M2 is not reached.
 * **Deviations from DEV_STAGES.md:** no libinput (own gesture engine, fewer gestures); no sound server (ALSA control daemon only); the Wi-Fi adapter of the laptop is unknown, so the pinned Wi-Fi firmware is a guess.
 * **Second test run (owner's log, 2026-12-19, on the EliteBook Folio 1040 G3 host running Arch):** `make all`, `make unit`, `make unit-san` (after a one-line fix: my state-file test only worked as root), pins, kernel-config, fetch, firmware all PASS; `make kernel` (full build, ~22 min) PASSED with the 156-option fragment; the QEMU guest reached the login prompt. Host read-only commands ran on the real machine and **found three bugs in my code, now fixed**: `audio cards` and the `/proc` reads of the sleep check returned nothing because `aperm_read_file` trusts `st_size`, which is 0 on procfs (fixture tests could not see this); a firmware placeholder thermal zone (127 C) produced a false CRITICAL; the LPC bridge and PMC were reported as "no driver". `tools/ci.sh qemu` and `make integration` failed for reasons not in Phase 3 (the Phase 2 login-prompt check; host `mkfs.fat` missing). The daemons have still not been seen running.
@@ -212,7 +212,7 @@ Docs: `authentication.md`, `privilege.md`, `seat.md`, `greeter-lock-runtime.md`,
 
 | Item | implemented | compiled | unit-tested | integration-tested | QEMU | hardware |
 |---|---|---|---|---|---|---|
-| P2.1 getty/login | yes | yes | shared auth/session tests | pty integration; QEMU normal boot **failed** to show a usable getty prompt (banner appeared) | attempted, failed | no |
+| P2.1 getty/login | yes | yes | shared auth/session tests | pty integration | QEMU normal boot/login later passed (4/4 on 2026-12-19; earlier attempt failed) | no |
 | P2.2 passwords (Argon2id, aging, lockout) | yes | yes | `test_auth` | isolated integration suite not run (root access unavailable) | no | no |
 | P2.3 sessiond lifecycle, `aether user/session` | yes | yes | `test_sessiond`, `test_users` | prior integration evidence in docs; not rerun root-isolated here | rescue boot only | no |
 | P2.4 auth framework | yes | yes | `test_auth` | isolated integration suite not run | no | no |
@@ -238,3 +238,33 @@ Known risks/limitations: the rescue console is still an unauthenticated root pat
 * `install_check_dumpe2fs` accepted "not clean"; the sfdisk witness counted `#` lines as partitions. Fixed in `install_plan.c`.
 * `test_install.c`: stale fstab count and a fake that logged `detach` without the device.
 * Not fixed / environment: `integration-swap-state.sh` 3 checks fail here (the sandbox kernel does not list the loop swap device in `/proc/swaps`); `integration-core/storage/daemons` skip without busybox/e2fsck; QEMU, offline, repro, lint and mirror jobs were **not run** here (see CI notes in `CHANGES.md`).
+
+## Development-host QEMU/test tooling corrections (2026-12-21)
+
+- Restored the authoritative `DEV_STAGES.md` roadmap at the repository root. The previous
+  GitHub ZIP did not contain it, even though the pin-check documentation and status notes
+  refer to it.
+- `aqemu` now launches a dedicated display-manager image (`gui-dm-initramfs`) rather than
+  the `GUI_LEGACY_ROOT=1` image used by the old root-desktop regression tests. The first
+  launch creates a non-root test/development account; subsequent launches reuse that image.
+- The GUI QEMU runner can attach an emulated Intel HDA device and a raw removable USB disk.
+  This enables guest-side audio-device enumeration and USB-storage hotplug/automount checks;
+  it does not emulate laptop battery, i915, touchpad, Wi-Fi or suspend hardware.
+- The integration installer fixture's default-layout image sizes were increased from 768 MiB
+  to 1280 MiB. The installer reserves the default 256 MiB ESP and 512 MiB swap plus a 256 MiB
+  minimum root filesystem, so 768 MiB (and even 1024 MiB) is too small for the default-layout
+  gate cases.
+- `qemu-ass-test` now supplies a random temporary root password to its disposable initramfs
+  and authenticates at the serial login prompt before issuing ASS commands. The password is
+  not written to the test log. It must be run with root privileges for image construction.
+- `tools/aether-test.sh` runs the existing Makefile build, lint, unit, sanitizer, integration,
+  package, reproducibility, GUI, compatibility and QEMU targets; it reports exit 77 as SKIP
+  only when a test itself returns 77. `tools/aqemu.sh` and the shell helper installer are the
+  supported interactive entry points. `docs/qemu-testing.md` documents their scope.
+
+These changes passed shell syntax checks, `make lint` (112 source pins; 28 C unit tests
+sanitized and wired), Makefile-target existence checks and a QEMU-runner argument smoke test
+using a stub QEMU executable. A full build/test run was **not** completed in this environment:
+`make all` stopped because the pinned `libsodium-dev` archive could not be obtained from the
+configured cache or upstream. The QEMU, integration and hardware results above therefore
+remain subject to running `aether-test` on the user's development host.

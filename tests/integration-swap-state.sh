@@ -74,7 +74,9 @@ else
         LI_LOOPS+=("$LD")
         mkswap -q "$LD" >/dev/null
         chk "witness: blkid sees swap on the scratch loop device" test "$(blkid -s TYPE -o value "$LD")" = swap
-        SR="$LI_TMP/swaproot"; mkdir -p "$SR/etc/aether" "$SR/proc"
+        SR="$LI_TMP/swaproot"; mkdir -p "$SR/etc/aether"
+        # --root relocates device discovery too: link the real /dev, /sys and /proc into the scratch root (only fstab is fake)
+        for d in dev sys proc; do ln -s "/$d" "$SR/$d"; done
         printf '%s none swap sw 0 0\n' "$LD" > "$SR/etc/aether/fstab"
         if ! swapon "$LD" 2>/dev/null; then skp "swap half: swapon is not permitted in this sandbox"; else
             swapoff "$LD"

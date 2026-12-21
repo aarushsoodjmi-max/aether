@@ -34,10 +34,15 @@ NAME=broken
 EXEC=/bin/no-such-program
 ENABLED=no
 D
-IMAGE="$TMP/ass.cpio.gz" ROOT="$TMP/rootfs" ASS_SERVICES_DIR="$TMP/defs" "$PROJECT/tools/build-rootfs.sh" >/dev/null \
-    || { echo "FAIL: image build"; exit 1; }
+# The normal image now starts getty/login on ttyS0. Give this disposable test
+# image a random root password and authenticate before sending ASS commands.
+ROOT_PASS="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+AETHER_ROOT_PASSWORD="$ROOT_PASS" IMAGE="$TMP/ass.cpio.gz" ROOT="$TMP/rootfs" ASS_SERVICES_DIR="$TMP/defs" "$PROJECT/tools/build-rootfs.sh" >/dev/null \
+    || { unset ROOT_PASS; echo "FAIL: image build"; exit 1; }
 
-( sleep 14
+( sleep 12
+  echo root; sleep 1
+  echo "$ROOT_PASS"; sleep 3
   echo "assctl list"; sleep 1
   echo "assctl status web"; sleep 1
   echo "assctl stop db"; sleep 2
@@ -53,6 +58,7 @@ IMAGE="$TMP/ass.cpio.gz" ROOT="$TMP/rootfs" ASS_SERVICES_DIR="$TMP/defs" "$PROJE
   echo "poweroff"; sleep 20 ) |
     KERNEL="$KERNEL" INITRD="$TMP/ass.cpio.gz" timeout 120 "$PROJECT/tools/run-qemu.sh" >"$LOG" 2>&1
 rc=$?
+unset ROOT_PASS
 [[ -n ${ASS_QEMU_LOG:-} ]] && cp "$LOG" "$ASS_QEMU_LOG"
 fail=0
 expect() { grep -qF -- "$1" "$LOG" && echo "PASS: $2" || { echo "FAIL: $2 (missing '$1')"; fail=1; }; }

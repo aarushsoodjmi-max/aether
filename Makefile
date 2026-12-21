@@ -160,6 +160,7 @@ $(B)/aether-pm: $(PMSRC) src/pm/main.c $(PMHDR) $(SODIUM) | $(B)
 GUISRC_COMMON := src/gui/gfx.c src/gui/font8x16.c src/gui/proto.c src/gui/font.c src/gui/fontdata.c src/gui/icons.c
 GUIHDR := $(wildcard src/gui/*.h)
 GUIBINS := $(B)/aether-compositor $(B)/aether-shell $(B)/aether-settings $(B)/aether-notify $(B)/aether-terminal $(B)/aether-files $(B)/aether-greeter
+GUI_DM_IMAGE ?= $(CURDIR)/build/aether-gui-dm-initramfs.cpio.gz
 UICORE := $(GUISRC_COMMON) src/gui/ui.c
 
 # Phase 3 GUI additions: touchpad engine, multi-display layout, hardware hotkeys (these call powerd/audiod through aipc).
@@ -189,7 +190,7 @@ gui-initramfs: all gui compat-runtime compat-tests-build
 # The supported desktop image: display manager + greeter, desktop as the signed-in user. Needs a human (or tests/gui/qemu-dm-test.sh) to type a password.
 gui-dm-initramfs: all gui compat-runtime compat-tests-build
 	tools/build-compat-repo.sh >/dev/null
-	COMPAT=1 GUI=1 AETHER_FIRST_USER=$${AETHER_FIRST_USER-} AETHER_FIRST_USER_PASSWORD=$${AETHER_FIRST_USER_PASSWORD:-} ROOT=$(CURDIR)/build/rootfs-gui-dm IMAGE=$(CURDIR)/build/aether-gui-dm-initramfs.cpio.gz tools/build-rootfs.sh
+	COMPAT=1 GUI=1 AETHER_FIRST_USER=$${AETHER_FIRST_USER-} AETHER_FIRST_USER_PASSWORD=$${AETHER_FIRST_USER_PASSWORD:-} ROOT=$(CURDIR)/build/rootfs-gui-dm IMAGE=$(GUI_DM_IMAGE) tools/build-rootfs.sh
 
 gui-qemu-test: gui-initramfs
 	tests/gui/qemu-gui-test.sh

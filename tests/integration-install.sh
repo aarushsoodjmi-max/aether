@@ -46,20 +46,20 @@ export AETHER_GRUB_PREFIX="$GRUBP"
 
 # --------------------------------------------------------------------------------------------- dry run and refusals
 IMG="$LI_TMP/a.img"
-check "dry run: prints the plan for a new image and succeeds" 0 "DRY RUN" INST "$IMG" --firmware both --create-size 768M
+check "dry run: prints the plan for a new image and succeeds" 0 "DRY RUN" INST "$IMG" --firmware both --create-size 1280M
 chk "dry run: the image was NOT created" test ! -e "$IMG"
-out="$(INST "$IMG" --firmware both --create-size 768M 2>&1)"
+out="$(INST "$IMG" --firmware both --create-size 1280M 2>&1)"
 chk "dry run: all four partitions are in the plan" bash -c 'for w in "BIOS boot" "EFI system" "Linux swap" "Linux root"; do grep -q "$w" <<<"$1" || exit 1; done' _ "$out"
 check "gate: no target" 1 "no target" "$CLI" install --firmware bios --rootfs "$RF" --kernel "$LI_TMP/vmlinuz" --initramfs "$LI_TMP/initramfs.img"
-check "gate: no firmware" 1 "firmware" INST "$IMG" --create-size 768M
-check "gate: a relative target path" 1 - INST relative.img --firmware bios --create-size 768M
+check "gate: no firmware" 1 "firmware" INST "$IMG" --create-size 1280M
+check "gate: a relative target path" 1 - INST relative.img --firmware bios --create-size 1280M
 check "gate: a missing image without --create-size" 1 "create-size" INST "$IMG" --firmware bios
-check "gate: a rootfs that is not an Aether root" 1 "does not look like" "$CLI" install "$IMG" --firmware bios --create-size 768M --rootfs "$LI_TMP" --kernel "$LI_TMP/vmlinuz" --initramfs "$LI_TMP/initramfs.img"
-check "gate: a missing kernel" 1 "kernel" "$CLI" install "$IMG" --firmware bios --create-size 768M --rootfs "$RF" --kernel "$LI_TMP/none" --initramfs "$LI_TMP/initramfs.img"
+check "gate: a rootfs that is not an Aether root" 1 "does not look like" "$CLI" install "$IMG" --firmware bios --create-size 1280M --rootfs "$LI_TMP" --kernel "$LI_TMP/vmlinuz" --initramfs "$LI_TMP/initramfs.img"
+check "gate: a missing kernel" 1 "kernel" "$CLI" install "$IMG" --firmware bios --create-size 1280M --rootfs "$RF" --kernel "$LI_TMP/none" --initramfs "$LI_TMP/initramfs.img"
 check "gate: a disk too small for the layout" 1 "MiB" INST "$IMG" --firmware both --create-size 300M
-check "gate: reserved parameter in --cmdline" 1 - INST "$IMG" --firmware bios --create-size 768M --cmdline "quiet root=/dev/sda1"
-check "gate: --execute without --confirm" 1 "confirm" INST "$IMG" --firmware bios --create-size 768M --execute
-check "gate: --confirm naming something else" 1 "exactly as named" INST "$IMG" --firmware bios --create-size 768M --execute --confirm "$LI_TMP/other.img"
+check "gate: reserved parameter in --cmdline" 1 - INST "$IMG" --firmware bios --create-size 1280M --cmdline "quiet root=/dev/sda1"
+check "gate: --execute without --confirm" 1 "confirm" INST "$IMG" --firmware bios --create-size 1280M --execute
+check "gate: --confirm naming something else" 1 "exactly as named" INST "$IMG" --firmware bios --create-size 1280M --execute --confirm "$LI_TMP/other.img"
 chk "gates: none of the refusals created the image" test ! -e "$IMG"
 check "gate: --root is not supported" 1 "not supported" "$CLI" --root /tmp install "$IMG" --firmware bios
 
@@ -111,7 +111,7 @@ verify_install() {   # IMG NAME HOME(yes|no)
     losetup -d "$L" 2>/dev/null
 }
 
-check "install #1: BIOS+UEFI onto a new 768M image (real mkfs, copy, grub-install x2, verification)" 0 "installed" INST "$IMG" --firmware both --create-size 768M --swap 64M --esp 100M --serial ttyS0,115200 --cmdline "quiet" --execute --confirm "$IMG"
+check "install #1: BIOS+UEFI onto a new 1280M image (real mkfs, copy, grub-install x2, verification)" 0 "installed" INST "$IMG" --firmware both --create-size 1280M --swap 64M --esp 100M --serial ttyS0,115200 --cmdline "quiet" --execute --confirm "$IMG"
 chk "install #1: the image exists" test -f "$IMG"
 verify_install "$IMG" "install#1" no
 chk "install #1: serial console and cmdline are in the configuration" bash -c "L=\$(losetup -f --show -P '$IMG'); sleep 0.2; for i in 1 2 3 4; do [[ -e \${L}p\$i ]] || { m=\$(cat /sys/class/block/\$(basename \$L)p\$i/dev 2>/dev/null) && mknod \${L}p\$i b \${m%:*} \${m#*:}; }; done; mkdir -p '$LI_TMP/m1' && mount -o ro \${L}p4 '$LI_TMP/m1' && grep -q '^CMDLINE=.*quiet' '$LI_TMP/m1/etc/aether/bootloader.conf' && grep -q 'console=ttyS0,115200' '$LI_TMP/m1/etc/aether/bootloader.conf'; r=\$?; umount '$LI_TMP/m1'; losetup -d \$L; exit \$r"
@@ -120,7 +120,7 @@ chk "install #1: serial console and cmdline are in the configuration" bash -c "L
 before="$(sha256sum "$IMG" | cut -d' ' -f1)"
 check "gate: installing over an image that already has a partition table is refused without --wipe-existing" 1 - INST "$IMG" --firmware both --execute --confirm "$IMG"
 chk "gate: ... and the image is byte-identical afterwards" test "$(sha256sum "$IMG" | cut -d' ' -f1)" = "$before"
-check "gate: --create-size on an existing image" 1 "already exists" INST "$IMG" --firmware both --create-size 768M --execute --confirm "$IMG"
+check "gate: --create-size on an existing image" 1 "already exists" INST "$IMG" --firmware both --create-size 1280M --execute --confirm "$IMG"
 
 # a MOUNTED target: attach, mount, then try to install onto the loop device itself (DRY RUN first, then executed with every flag)
 li_attach "$IMG"; ML="$ATT"
@@ -137,11 +137,11 @@ losetup -d "$ML" 2>/dev/null
 
 # ------------------------------------------------------------------------------------------------- full install #2 (/home)
 IMG2="$LI_TMP/b.img"
-check "install #2: BIOS+UEFI image with a separate /home" 0 "installed" INST "$IMG2" --firmware both --create-size 1024M --swap 64M --esp 100M --home 128M --execute --confirm "$IMG2"
+check "install #2: BIOS+UEFI image with a separate /home" 0 "installed" INST "$IMG2" --firmware both --create-size 1280M --swap 64M --esp 100M --home 128M --execute --confirm "$IMG2"
 verify_install "$IMG2" "install#2" yes
 
 # install onto an EXISTING image with --wipe-existing (a blank image file is not 'existing data'; a partitioned one is)
-IMG3="$LI_TMP/c.img"; truncate -s 768M "$IMG3"
+IMG3="$LI_TMP/c.img"; truncate -s 1280M "$IMG3"
 check "install #3: onto an existing blank image file (no --create-size needed)" 0 "installed" INST "$IMG3" --firmware uefi --swap 0 --esp 100M --execute --confirm "$IMG3"
 chk "install #3: UEFI only: no bios_grub partition, no swap partition (two partitions)" bash -c "[[ \$(sfdisk -d '$IMG3' | grep -c 'start=') -eq 2 ]]"
 check "install #3 again with --wipe-existing succeeds" 0 "installed" INST "$IMG3" --firmware uefi --swap 0 --esp 100M --execute --confirm "$IMG3" --wipe-existing

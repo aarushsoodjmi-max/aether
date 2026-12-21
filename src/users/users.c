@@ -1898,7 +1898,8 @@ void users_tick(Users *u)
 
     for (int i = 0; i < u->nkill;) {                 /* SIGKILL for what ignored SIGTERM */
         if (now >= u->kill_pending[i].deadline) {
-            if (u->kill_pending[i].uid)
+            /* The user may have signed in again during the grace period: then these are the new session's processes. */
+            if (u->kill_pending[i].uid && sessions_for_uid(u, u->kill_pending[i].uid) == 0)
                 kill_uid_procs(u, u->kill_pending[i].uid, SIGKILL);
             if (u->kill_pending[i].pid > 1) {
                 unsigned long long st;

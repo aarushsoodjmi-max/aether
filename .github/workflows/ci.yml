@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod bison flex gawk
       - uses: actions/cache@v4
         with:
           path: dl
@@ -66,7 +66,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod bison flex gawk
       - uses: actions/cache@v4
         with:
           path: dl
@@ -82,7 +82,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod bison flex gawk
       - uses: actions/cache@v4
         with:
           path: dl
@@ -99,7 +99,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc make dpkg python3 curl bzip2 xz-utils cpio zstd kmod bison flex gawk
       - uses: actions/cache@v4
         with:
           path: dl

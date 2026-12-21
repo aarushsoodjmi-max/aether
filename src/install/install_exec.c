@@ -431,6 +431,8 @@ static int plan_step(const InstallOps *ops, const InstallOpts *o, InstallPlan *p
     struct stat st;
     int missing = stat(o->target, &st) != 0;
 
+    /* Before anything looks at the path: an empty target would otherwise be reported as a missing file with a blank name. */
+    if (!o->target[0]) { errf(err, n, "no target named: say exactly which image file or /dev/NAME to install to"); return -1; }
     if (check_sources(o, err, n) != 0)
         return -1;
     if (missing && strncmp(o->target, "/dev/", 5) != 0) {

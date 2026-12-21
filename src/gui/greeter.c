@@ -73,8 +73,21 @@ static void on_btn(UiWindow *w, int widget, void *u) { (void)w; (void)widget; (v
 static void on_key(UiWindow *w, int key, int ascii, int pressed)
 {
     if (!pressed) return;
-    if (ascii == '\n' || ascii == '\r') { submit(); return; }
-    if (key == KEY_TAB_CODE && !lock_mode) w->focus = (w->focus == user_w) ? pw_w : user_w;
+    if (ascii == '\n' || ascii == '\r') {
+        /* Enter in the username field advances to the password field.
+         * Enter in the password field submits the credentials. */
+        if (!lock_mode && w->focus == user_w) {
+            w->focus = pw_w;
+            ui_redraw(w);
+        } else {
+            submit();
+        }
+        return;
+    }
+    if (key == KEY_TAB_CODE && !lock_mode) {
+        w->focus = (w->focus == user_w) ? pw_w : user_w;
+        ui_redraw(w);
+    }
 }
 static void draw_card(UiWindow *w, int i, Surface *s)
 {
