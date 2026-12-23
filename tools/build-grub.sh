@@ -19,7 +19,14 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 # GRUB 2.12 predates C23: pin the standard instead of inheriting the compiler default (GCC 15+ defaults to C23). The flag is applied to
 # both the host tools and the freestanding target code.
 STD="-std=gnu17"
+# GCC's cold-block partitioning (on by default at -O2) emits .text.unlikely sections; GNU ld's default script places
+# .text.unlikely BEFORE .text. In i386-pc kernel.img that moves __start (startup.S) off 0x9000, while the LZMA decompressor
+# jumps to the fixed address 0x100000 (0x9000 + 0xf7000) expecting __start at the very first byte. It then lands in a cold
+# fragment, calls grub_error() and hits ud2 -> triple fault -> "GRUB loading" and a reboot loop under SeaBIOS.
+# Keep all freestanding target code in .text so __start stays at link_addr (0x9000).
+TARGET_EXTRA="-fno-reorder-blocks-and-partition"
 HFLAGS="$STD -O2 -ffile-prefix-map=$PROJECT=. -fdebug-prefix-map=$PROJECT=."
+STAMP="$STD $TARGET_EXTRA"
 mkdir -p "$PROJECT/build/logs" "$PROJECT/build/src" "$PROJECT/build/grub"
 
 missing=""
@@ -49,7 +56,7 @@ run() { local log="$1"; shift; "$@" >>"$log" 2>&1 || { echo "build-grub: failed;
 build_platform() {
     local name="$1" target="$2" platform="$3" moddir="$4"
     local obj="$PROJECT/build/grub/obj/$name" log="$PROJECT/build/logs/grub-$name.log"
-    if [[ -f "$PREFIX/lib/grub/$moddir/normal.mod" && "$(cat "$PREFIX/.aether-grub-$name" 2>/dev/null)" == "$want" ]]; then
+    if [[ -f "$PREFIX/lib/grub/$moddir/normal.mod" && "$(cat "$PREFIX/.aether-grub-$name" 2>/dev/null)" == "$want $STAMP" ]]; then
         echo "grub $name: already built"
         return 0
     fi
@@ -57,13 +64,13 @@ build_platform() {
     # No regeneration of autotools output (the release tarball ships it all), no docs, no translations, no fonts/themes/FUSE/device-mapper/zfs.
     # TARGET_* is the freestanding code that becomes the modules; the plain CFLAGS are for the host tools.
     ( cd "$obj" && run "$log" env AUTOCONF=true AUTOMAKE=true ACLOCAL=true AUTOHEADER=true MAKEINFO=true \
-          PYTHON=python3 AWK=gawk CFLAGS="$HFLAGS" TARGET_CFLAGS="$STD" \
+          PYTHON=python3 AWK=gawk CFLAGS="$HFLAGS" TARGET_CFLAGS="$STD $TARGET_EXTRA" \
           "$src/configure" --prefix="$PREFIX" --target="$target" --with-platform="$platform" \
           --disable-werror --disable-nls --disable-grub-mkfont --disable-grub-themes --disable-grub-mount \
           --disable-device-mapper --disable-libzfs --disable-efiemu --disable-liblzma )
     run "$log" env AUTOCONF=true AUTOMAKE=true ACLOCAL=true AUTOHEADER=true MAKEINFO=true make -C "$obj" -j"$JOBS"
     run "$log" env AUTOCONF=true AUTOMAKE=true ACLOCAL=true AUTOHEADER=true MAKEINFO=true make -C "$obj" install
-    echo "$want" > "$PREFIX/.aether-grub-$name"
+    echo "$want $STAMP" > "$PREFIX/.aether-grub-$name"
     echo "built grub $name ($platform)"
 }
 

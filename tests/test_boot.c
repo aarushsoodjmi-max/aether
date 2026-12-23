@@ -336,7 +336,7 @@ static void test_update_kernel(void)
             CHECK(strcmp(c.prev_kernel, first_k) == 0 && strcmp(c.kernel, first_k) != 0, "update-kernel: the old current kernel became N-1");
             snprintf(path, sizeof(path), "%s/boot/grub/grub.cfg", r2);
             CHECK(slurp(path) && strstr(slurp(path), "aether-previous") != NULL && strstr(slurp(path), first_k) != NULL, "update-kernel: grub.cfg now offers the previous kernel");
-            CHECK(strstr(slurp(path), "set fallback=\"aether-previous\"") != NULL, "update-kernel: with a previous kernel the normal entry falls back to it");
+            CHECK(strstr(slurp(path), "set fallback=\"1\"") != NULL, "update-kernel: with a previous kernel the normal entry falls back to it");
             CHECK(boot_update_kernel(&b, k3, i2, msg, sizeof(msg), err, sizeof(err)) == 0, "update-kernel: a third kernel installs");
             snprintf(path, sizeof(path), "%s%s", r2, first_k);
             CHECK(access(path, F_OK) != 0, "update-kernel: the N-2 kernel file was removed (exactly N and N-1 are kept)");

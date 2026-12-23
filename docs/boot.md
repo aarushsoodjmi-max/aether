@@ -26,7 +26,7 @@ Parameters that Aether owns (`root=`, `aether.entry=`, `aether.target=`, and the
 
 Every entry prints `Aether: entry <id>` before loading the kernel and ends its command line with `aether.entry=<id>`; tests use both as evidence.
 `set default="<id>"` is **rendered into grub.cfg** (no `grubenv`, no keystrokes): choosing the default entry is a config change
-(`aether boot default aether-rescue`), which is how the tests select entries offline. `set fallback="aether-previous"` is rendered only when
+(`aether boot default aether-rescue`), which is how the tests select entries offline. `set fallback="1"` (the numeric index of the previous entry; GRUB 2.12 does not accept entry IDs here) is rendered only when
 the default is `aether` and a previous kernel exists: if the newest kernel cannot be loaded GRUB tries the previous one.
 A kernel that loads but panics is **not** handled by this; that needs a boot counter (not implemented).
 

@@ -125,8 +125,11 @@ check "gate: --create-size on an existing image" 1 "already exists" INST "$IMG" 
 # a MOUNTED target: attach, mount, then try to install onto the loop device itself (DRY RUN first, then executed with every flag)
 li_attach "$IMG"; ML="$ATT"
 if [[ -e "${ML}p4" ]]; then
-    mkdir -p "$LI_TMP/busy"; mount "${ML}p4" "$LI_TMP/busy"
-    before="$(sha256sum "$IMG" | cut -d' ' -f1)"
+    mkdir -p "$LI_TMP/busy"
+    before="$(sha256sum "$IMG" | cut -d' ' -f1)"      # taken with nothing mounted
+    # A read-only mount still triggers the mounted-device gate, but cannot let ext4 write superblock bookkeeping
+    # or lazily initialise metadata during the test, so any byte change would be from the refused installer.
+    mount -o ro,noload "${ML}p4" "$LI_TMP/busy"
     check "gate: a target with a mounted partition is refused (dry run)" 1 "mounted|in use|busy" INST "$ML" --firmware both
     li_guard "$ML"
     check "gate: ... and refused again with --execute --confirm --wipe-existing" 1 "mounted|in use|busy" INST "$ML" --firmware both --execute --confirm "$ML" --wipe-existing

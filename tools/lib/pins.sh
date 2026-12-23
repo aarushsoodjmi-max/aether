@@ -17,12 +17,15 @@ AP_FIRMWARE_LOCK="${AETHER_FIRMWARE_LOCK:-$AP_ROOT/config/firmware.lock}"
 AP_SOURCES_SUMS="${AETHER_SOURCES_SUMS:-$AP_ROOT/checksums/sources.sha256}"
 AP_SOURCES_URLS="${AETHER_SOURCES_URLS:-$AP_ROOT/config/source-urls.lock}"
 
-_ap_deb_lock() { # _ap_deb_lock KIND FILE   (format: NAME VERSION SHA512 SIZE URL)
-    local kind="$1" f="$2" name ver sha size url
+_ap_deb_lock() { # _ap_deb_lock KIND FILE   (format: NAME VERSION SHA512 SIZE URL [URL...])
+    local kind="$1" f="$2" name ver sha size url rest urls
     [[ -f "$f" ]] || return 0
-    while read -r name ver sha size url; do
+    while read -r name ver sha size url rest; do
         [[ -z "${name:-}" || "$name" == \#* ]] && continue
-        printf '%s\t%s\t%s\tsha512\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$ver" "$sha" "$size" "$(af_name_from_url "$url")" "$url"
+        # Extra URLs are tried in order only after the cache, mirrors and the primary URL; every one is verified
+        # against the SAME pinned SHA512, so a fallback cannot weaken verification.
+        urls="$url${rest:+ $rest}"
+        printf '%s\t%s\t%s\tsha512\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$ver" "$sha" "$size" "$(af_name_from_url "$url")" "$urls"
     done < "$f"
 }
 

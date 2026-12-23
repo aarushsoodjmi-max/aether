@@ -137,12 +137,15 @@ check "mkfs with the wipe flag succeeds" 0 "verified" AE storage mkfs ext4 "$P3"
 # mounted devices are refused: mount p3 through a definition, then try to destroy it
 check "define a mount for the new filesystem" 0 - AE storage define t "$P3" /mnt/t ext4
 check "mount it" 0 "mounted t" AE storage mount t
-Hm="$(sha256sum "$P3" | cut -d' ' -f1)"
+check "unmount it" 0 "unmounted t" AE storage umount t
+Hm="$(sha "$P3")"                 # clean, nothing mounted: a rw mount/umount would itself write ext4 metadata
+# A read-only mount still triggers the mounted-device gate, but prevents ext4 from writing anything during the check.
+mount -o ro,noload "$P3" "$R/mnt/t"
 check "mkfs on a MOUNTED partition is refused even with every confirmation" 1 "mounted at /mnt/t" AE storage mkfs ext4 "$P3" --execute --confirm "$P3" --wipe-existing
 if [[ $PARTSCAN -eq 1 ]]; then check "partitioning a disk with a MOUNTED partition is refused" 1 "mounted at /mnt/t" AE storage partition "$DL" --esp 100M --execute --confirm "$DL" --wipe-existing
 else skp "disk-with-mounted-partition refusal needs real partition nodes (unit-tested; QEMU storage test)"; fi
-[[ "$(sha256sum "$P3" | cut -d' ' -f1)" == "$Hm" ]] && ok "the mounted partition's bytes did not change" || bad "refused operation still wrote to the mounted partition"
-check "unmount it" 0 "unmounted t" AE storage umount t
+[[ "$(sha "$P3")" == "$Hm" ]] && ok "the mounted partition's bytes did not change" || bad "refused operation still wrote to the mounted partition"
+umount "$R/mnt/t"
 check "mkfs is allowed again once unmounted (dry run)" 0 "DRY RUN" AE storage mkfs ext4 "$P3"
 
 # an image file (no loop device). The daemon runs chrooted, so the image lives under $R and is named by its in-chroot path.
@@ -252,8 +255,9 @@ has "$s" "DEGRADED /spare" && has "$s" "RC=0" && ok "re-mounting the still-damag
 # e2fsck may write only primary-superblock bookkeeping when it refuses repair: s_wtime (1072..1075),
 # s_kbytes_written (1400..1407), and s_checksum (2044..2047), using zero-based image offsets.
 # The counter changes when e2fsck writes its superblock; mounting read-only with the journal disabled does not write.
+# NF skips the single blank line that `<<<"$spare_diff"` feeds to awk when cmp -l found no differences at all.
 spare_diff="$(cmp -l "$T/spare.pre" "$T/spare.img" || true)"
-outside="$(awk '{o=$1-1; if (!((o>=1072 && o<=1075) || (o>=1400 && o<=1407) || (o>=2044 && o<=2047))) n++} END{print n+0}' <<<"$spare_diff")"
+outside="$(awk 'NF{o=$1-1; if (!((o>=1072 && o<=1075) || (o>=1400 && o<=1407) || (o>=2044 && o<=2047))) n++} END{print n+0}' <<<"$spare_diff")"
 [[ "$outside" == 0 ]] && ok "the refused filesystem's data is unchanged; only e2fsck superblock bookkeeping may differ" \
     || bad "the damaged image changed outside e2fsck's superblock bookkeeping fields: $(tr "\n" ";" <<<"$spare_diff")"
 cmp -s "$T/fixme.img" "$T/fixme.img.keep" && bad "the repairable image was not repaired" || ok "the repairable image WAS repaired (bytes changed by fsck -p)"

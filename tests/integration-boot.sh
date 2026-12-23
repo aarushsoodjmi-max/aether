@@ -69,7 +69,7 @@ chk "A: kernel file is content-addressed (name carries the first 12 hex of its s
 check "A: the same pair again is a no-op" 0 "already current" AB "$R" update-kernel "$LI_TMP/k1" "$LI_TMP/i1"
 check "A: regenerate with nothing changed leaves grub.cfg alone" 0 "unchanged" AB "$R" regenerate
 check "A: second kernel installs" 0 - AB "$R" update-kernel "$LI_TMP/k2" "$LI_TMP/i2"
-chk "A: the previous-kernel entry and the fallback now exist" bash -c "grep -q -- '--id aether-previous' '$CFG' && grep -q 'set fallback=\"aether-previous\"' '$CFG'"
+chk "A: the previous-kernel entry and the fallback now exist" bash -c "grep -q -- '--id aether-previous' '$CFG' && grep -q 'set fallback=\"1\"' '$CFG'"
 chk "A: the previous entry boots the OLD kernel file" bash -c "grep -A3 -- '--id aether-previous' '$CFG' | grep -q \"$(basename "$K1")\""
 chk "A: both kernel generations are on disk" bash -c "[[ \$(ls '$R'/boot/aether/vmlinuz-* | wc -l) -eq 2 ]]"
 chk "A: grub.cfg.bak holds the configuration from before the update" test -f "$CFG.bak"
@@ -84,7 +84,7 @@ for e in aether-rescue aether-readonly aether-previous aether; do
     check "A: default entry $e" 0 - AB "$R" default "$e"
     chk "A: grub.cfg carries set default=\"$e\"" grep -q "^set default=\"$e\"$" "$CFG"
 done
-chk "A: with the normal entry as default the fallback is back" grep -q '^set fallback="aether-previous"$' "$CFG"
+chk "A: with the normal entry as default the fallback is back" grep -q '^set fallback="1"$' "$CFG"
 AB "$R" default aether-rescue >/dev/null
 chk "A: with another default there is no fallback line" bash -c "! grep -q '^set fallback' '$CFG'"
 before="$(sha256sum "$CFG")"
