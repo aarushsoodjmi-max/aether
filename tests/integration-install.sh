@@ -65,7 +65,10 @@ check "gate: --root is not supported" 1 "not supported" "$CLI" --root /tmp insta
 
 # the host's own devices: DRY RUNS only (they cannot change anything); the storage gates must speak even then
 rootdev="$(findmnt -n -o SOURCE / 2>/dev/null)"
-if [[ "$rootdev" == /dev/* && -b "$rootdev" ]]; then
+# On CI findmnt can report /dev/mapper/... (or a subvolume suffix); canonicalise to /dev/NAME so the CLI's
+# target-name check does not reject it before the storage root/mounted gate can speak in a dry run.
+if [[ "$rootdev" == /dev/* ]]; then rootdev="$(readlink -f -- "$rootdev" 2>/dev/null || printf '%s' "$rootdev")"; fi
+if [[ "$rootdev" =~ ^/dev/[a-z][a-z0-9_-]{0,31}$ && -b "$rootdev" ]]; then
     check "gate (dry run only): the device holding the running root is refused" 1 "root|mounted" INST "$rootdev" --firmware bios
 else skp "gate: the running root is not a plain /dev device here ($rootdev)"; fi
 swapdev="$(awk 'NR>1 && $1 ~ /^\/dev\// {print $1; exit}' /proc/swaps)"
