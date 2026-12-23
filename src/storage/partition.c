@@ -26,6 +26,7 @@ typedef struct {
     char dev[256];             /* as named by the caller */
     char node[PATH_MAX];       /* root-joined path that is opened */
     int  is_image;
+    int  is_partition;
     unsigned long long bytes;
     char name[40];             /* sysfs name (block devices) */
 } Target;
@@ -151,6 +152,7 @@ static int target_check(Storage *st, const char *devarg, Target *t, char *err, s
         }
         if (b[idx].ro) { stp_errf(err, errsz, "refusing: %s is read-only", devarg); goto out; }
         t->bytes = b[idx].size;
+        t->is_partition = b[idx].part;
         stp_scpy(t->name, sizeof(t->name), name);
         fam_with_children(b, nb, name, &fam);
     } else {
@@ -245,7 +247,7 @@ static int existing_data(const Target *t, char *what, size_t sz)
     if (grc == 0) {
         snprintf(what, sz, "a GPT partition table with %d partition%s", g->nparts, g->nparts == 1 ? "" : "s");
         found = 1;
-    } else if (grc < 0) {
+    } else if (grc < 0 && (!t->is_partition || !g->signature)) {
         snprintf(what, sz, "a damaged GPT partition table");
         found = 1;
     }

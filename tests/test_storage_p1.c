@@ -401,7 +401,7 @@ int main(void)
         CHECK(strcmp(g.parts[1].type_guid, STORAGE_GUID_LINUX) == 0 && strcmp(g.disk_guid, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee") == 0, "gpt: Linux type GUID and disk GUID (mixed-endian text) decoded");
         CHECK(g.disk_lbas == (8u << 20) / 512, "gpt: disk size from the header");
         make_gpt(P("/images/g2.img"), 8 << 20, parts, 2, 1, 0);
-        CHECK(storage_gpt_read(P("/images/g2.img"), &g, err, sizeof(err)) == -1 && !g.valid && strstr(err, "header CRC"), "gpt: header CRC mismatch is reported as damaged");
+        CHECK(storage_gpt_read(P("/images/g2.img"), &g, err, sizeof(err)) == -1 && !g.valid && g.signature && strstr(err, "header CRC"), "gpt: header CRC mismatch is reported as damaged");
         make_gpt(P("/images/g3.img"), 8 << 20, parts, 2, 0, 1);
         CHECK(storage_gpt_read(P("/images/g3.img"), &g, err, sizeof(err)) == -1 && strstr(err, "entry array CRC"), "gpt: entry-array CRC mismatch is reported as damaged");
         blank_image(P("/images/g4.img"), 1 << 20);
@@ -697,6 +697,7 @@ int main(void)
     disk("sdr", "2097152\n"); wstr("/sys/block/sdr/ro", "1\n", 0644); blank_image(P("/dev/sdr"), 4096);
     disk("tiny", "4000\n"); blank_image(P("/dev/tiny"), 4096);
     disk("vde", "2097152\n"); blank_image(P("/dev/vde"), 4096);          /* in sysfs, big enough */
+    disk("vdf", "131072\n"); part("vdf", "vdf1", "65536\n"); blank_image(P("/dev/vdf1"), 4096);
     disk("vdg", "2097152\n");                                              /* in sysfs but NO device node */
     mk("/sys/block/vda/vda1/x");
     symlink("../../devices/pci0000:00/virtio0/block/vda/vda1", P("/sys/dev/block/253:1"));
@@ -792,6 +793,16 @@ int main(void)
         CHECK(call(st, &kRoot, "aipc1 partition /images/gpt.img execute confirm=/images/gpt.img") == AIPC_E_DENIED && has("wipe-existing") && run_calls == 0, "existing GPT: wipe-existing required to repartition");
         make_gpt(P("/images/gptbad.img"), 8 << 20, one, 1, 1, 0);
         CHECK(call(st, &kRoot, "aipc1 mkfs ext4 /images/gptbad.img") == AIPC_OK && has("damaged GPT"), "dry run recognises a DAMAGED GPT (still data worth a warning)");
+    }
+    {
+        unsigned char damaged_header[1024] = { 0 };
+        memcpy(damaged_header + 512, "EFI PART", 8);
+        wfile(P("/dev/vdf1"), damaged_header, sizeof(damaged_header), 0644);
+        CHECK(call(st, &kRoot, "aipc1 mkfs ext4 /dev/vdf1") == AIPC_OK && !has("damaged GPT") && !has("WARNING"),
+              "partition with a damaged GPT-like header is not mistaken for a disk partition table");
+        ext_image(P("/dev/vdf1"), 8 << 20);
+        CHECK(call(st, &kRoot, "aipc1 mkfs ext4 /dev/vdf1") == AIPC_OK && has("ext4 filesystem") && has("wipe-existing"),
+              "existing filesystem on a partition still requires wipe-existing");
     }
     {
         unsigned char *b = calloc(1, 8 << 20); b[510] = 0x55; b[511] = 0xAA; b[446 + 4] = 0x83; wfile(P("/images/mbr.img"), b, 8 << 20, 0644); free(b);

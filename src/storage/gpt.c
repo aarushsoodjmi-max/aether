@@ -72,6 +72,7 @@ int storage_gpt_read(const char *path, StorageGpt *g, char *err, size_t errsz)
         return 1;
     }
     if (memcmp(hdr, "EFI PART", 8) != 0) { close(fd); return 1; }
+    g->signature = 1;
     hsize = le32(hdr + 12);
     if (hsize < 92 || hsize > 512) { stp_errf(err, errsz, "GPT header size %u is invalid", hsize); goto out; }
     crc = le32(hdr + 16);
