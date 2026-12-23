@@ -133,6 +133,7 @@ typedef struct {
 
 typedef struct {
     int  valid;                      /* signature, header CRC, entry-array CRC and sanity checks all passed */
+    int  signature;                  /* the primary-header signature was present, even if the table is damaged */
     unsigned long long disk_lbas;    /* from the header (backup LBA + 1) */
     char disk_guid[40];
     int  nparts;                     /* used entries */
@@ -145,7 +146,7 @@ typedef struct {
 #define STORAGE_GUID_BIOSGRUB "21686148-6449-6e6f-744e-656564454649"
 
 /* Read and verify the primary GPT of a device node or image file (512-byte sectors). 0 = a valid GPT was read into
- * *g; 1 = no GPT signature; -1 = unreadable (err). A signature with a failing CRC is reported as -1 (damaged). */
+ * *g; 1 = no GPT signature; -1 = unreadable (err). g->signature distinguishes a damaged table from a read failure. */
 int storage_gpt_read(const char *path, StorageGpt *g, char *err, size_t errsz);
 unsigned long storage_crc32(const void *data, size_t len);
 
