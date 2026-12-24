@@ -1,6 +1,7 @@
-# Aether v0.3: Network observation and profile service (aipc). Socket: /run/aether/ipc/netd.sock (docs/ipc.md).
+# Aether v0.3: Network environment detection, observation and profile service (aipc). Socket: /run/aether/ipc/netd.sock (docs/ipc.md).
+# Optional override: add ENV=AETHER_ENV=qemu or ENV=AETHER_ENV=hardware; default is auto.
 NAME=netd
-DESCRIPTION=Network observation and profile service (aipc)
+DESCRIPTION=Network environment detection, observation and profile service (aipc)
 TYPE=simple
 EXEC=/bin/aether-netd
 RESTART=on-failure

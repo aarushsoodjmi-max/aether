@@ -31,7 +31,7 @@ esac
 [[ ${#ROOT} -ge 8 ]] || { echo "refusing short ROOT=$ROOT" >&2; exit 1; }
 
 for f in "$INIT_BIN" "$BUSYBOX" "$BIN/aether" "$BIN/aetherctl" "$BIN/aether-config" "$BIN/heartbeat" \
-         "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-net" "$BIN/aether-pm" \
+         "$BIN/service-status" "$BIN/aether-svcd" "$BIN/assctl" "$BIN/mkinitramfs" "$BIN/aether-net" "$BIN/aether-netctl" "$BIN/aether-netd" "$BIN/aether-dnsd" "$BIN/aether-pm" \
          "$BIN/aether-sessiond" "$BIN/aether-netd" "$BIN/aether-stored" \
          "$BIN/aether-powerd" "$BIN/aether-audiod" "$BIN/aether-hotplugd" \
          "$BIN/aether-getty" "$BIN/aether-login" "$BIN/aether-priv"; do
@@ -65,7 +65,7 @@ for cmd in sh ash ls cat echo mount umount clear setsid cttyhack \
            dmesg uname hostname head cut whoami id pwd tty date ps free df \
            mkdir rm cp mv ln sleep sync grep sed kill killall touch chmod chown \
            find tail wc sort tr tar gzip more less vi ip ifconfig route ping nc \
-           udhcpc wget blkid switch_root test '[' printf env basename dirname \
+           udhcpc udhcpc6 ntpd nslookup hwclock wget blkid switch_root test '[' printf env basename dirname \
            stat du; do
     ln -s busybox "$ROOT/bin/$cmd"
 done
@@ -106,6 +106,7 @@ install -m 0755 "$BIN/assctl"         "$ROOT/bin/assctl"
 # prunes registrations of removed packages, and the directories they own.
 install -m 0755 "$BIN/aether-sessiond" "$ROOT/bin/aether-sessiond"
 install -m 0755 "$BIN/aether-netd"     "$ROOT/bin/aether-netd"
+install -m 0755 "$BIN/aether-dnsd"     "$ROOT/bin/aether-dnsd"
 install -m 0755 "$BIN/aether-stored"   "$ROOT/bin/aether-stored"
 # --- Phase 3: hardware daemons, their defaults, and firmware (docs/hardware.md) -------------------------------------------
 install -m 0755 "$BIN/aether-powerd"   "$ROOT/bin/aether-powerd"
@@ -160,6 +161,10 @@ mkdir -p "$ROOT/etc/aether/mounts.d" "$ROOT/var/lib/aether/ass/registry" "$ROOT/
 chmod 0755 "$ROOT/home" "$ROOT/mnt" "$ROOT/media" "$ROOT/srv"
 install -m 0755 "$BIN/aether-config"  "$ROOT/bin/aether-config"
 install -m 0755 "$BIN/aether-net"     "$ROOT/bin/aether-net"
+install -m 0755 "$BIN/aether-netctl"  "$ROOT/bin/aether-netctl"
+# Network templates are reference copies only; nothing here is active until copied into /etc/aether.
+mkdir -p "$ROOT/usr/share/aether/network-services"
+cp "$PROJECT"/config/network-services/* "$ROOT/usr/share/aether/network-services/"
 install -m 0755 "$BIN/aether-pm"      "$ROOT/bin/aether-pm"
 ln -s aether-net "$ROOT/bin/aether-net-up"
 ln -s aetherctl "$ROOT/bin/poweroff"
@@ -168,6 +173,10 @@ ln -s aetherctl "$ROOT/bin/reboot"
 "$BIN/aether" --root "$ROOT" config validate >/dev/null \
     || { echo "configuration invalid:" >&2; "$BIN/aether" --root "$ROOT" config validate >&2 || true; exit 1; }
 install -m 0755 "$PROJECT/config/udhcpc.script" "$ROOT/etc/aether/udhcpc.script"
+install -m 0755 "$PROJECT/config/udhcpc6.script" "$ROOT/etc/aether/udhcpc6.script"
+mkdir -p "$ROOT/etc/aether"
+: > "$ROOT/etc/aether/resolv.upstream"      # filled by DHCP or a profile's DNS=; no public resolver is preconfigured
+printf 'nameserver 127.0.0.1\noptions timeout:2 attempts:2\n' > "$ROOT/etc/resolv.conf"
 install -m 0755 "$INIT_BIN" "$ROOT/init"
 # Persistent-root boot (Phase 1): switch_root defaults to /sbin/init.
 ln -sf ../../init "$ROOT/usr/sbin/init"

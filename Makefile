@@ -28,11 +28,11 @@ SAN     := -g -fsanitize=address,undefined
 export SOURCE_DATE_EPOCH ?= 0
 
 BINS := $(B)/aether $(B)/aether-init $(B)/aetherctl $(B)/aether-config $(B)/heartbeat $(B)/service-status \
-        $(B)/mkinitramfs $(B)/aether-net $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-stored $(B)/aether-powerd $(B)/aether-audiod $(B)/aether-hotplugd $(B)/aether-getty $(B)/aether-login $(B)/aether-priv $(B)/aether-dm $(GUIBINS)
+        $(B)/mkinitramfs $(B)/aether-net $(B)/aether-netctl $(B)/aether-pm $(B)/aether-svcd $(B)/assctl $(B)/aether-sessiond $(B)/aether-netd $(B)/aether-dnsd $(B)/aether-stored $(B)/aether-powerd $(B)/aether-audiod $(B)/aether-hotplugd $(B)/aether-getty $(B)/aether-login $(B)/aether-priv $(B)/aether-dm $(GUIBINS)
 
 .PHONY: firmware all test unit unit-san ass-unit integration busybox storage-tools rootfs initramfs kernel qemu \
         deps deps-status mirror mirror-verify check-pins check-wiring repro-check lint \
-        qemu-test qemu-login-test qemu-init-test qemu-ass-test qemu-core-test pm-test gui gui-initramfs gui-dm-initramfs gui-dm-qemu-test gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
+        qemu-test qemu-login-test qemu-init-test qemu-ass-test qemu-core-test qemu-network-test pm-test gui gui-initramfs gui-dm-initramfs gui-dm-qemu-test gui-qemu-test gui-interactive-test qemu-gui gui-headless-test compat-runtime compat-tests-build compat-initramfs \
         compat-chroot-test compat-qemu-test disk-rootfs disk-image qemu-disk-test qemu-storage-test qemu-install-test grub kernel-check clean distclean
 all: $(BINS)
 
@@ -95,11 +95,11 @@ AUTHHDR := src/auth/auth.h src/core/alog.h
 AUTHINC := -Ibuild/deps/root/usr/include
 SODIUM  := build/deps/root/usr/lib/x86_64-linux-gnu/libsodium.a
 AUTHLIBS := $(AUTHSRC) src/ipc/aperm.c $(SODIUM)
-NETSRC  := src/netmgr/netmgr.c
+NETSRC  := src/netmgr/netmgr.c src/netmgr/environment.c
 STORSRC := src/storage/storage.c src/storage/runner.c src/storage/fstab.c src/storage/gpt.c src/storage/fsck.c src/storage/partition.c \
            src/storage/removable.c src/storage/smart.c src/hwd/hwd_common.c
 REGSRC  := src/svcreg/svcreg.c src/pkg/sha256.c
-SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/storage/storage.h src/storage/storage_priv.h src/svcreg/svcreg.h src/pkg/sha256.h src/storage/smart.h src/hwd/hwd_common.h
+SYSHDR  := $(IPCHDR) src/users/users.h src/netmgr/netmgr.h src/netmgr/environment.h src/storage/storage.h src/storage/storage_priv.h src/svcreg/svcreg.h src/pkg/sha256.h src/storage/smart.h src/hwd/hwd_common.h
 $(B)/aether-sessiond: src/users/sessiond.c src/seat/seat.c src/seat/seat.h $(USERSRC) $(IPCSRC) $(SYSHDR) $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) $(AUTHINC) -o $@ src/users/sessiond.c src/seat/seat.c $(USERSRC) $(IPCSRC) $(AUTHSRC) $(SODIUM)
 LOGINSRC := src/login/logincommon.c src/ipc/aipc.c src/ipc/aperm.c
@@ -114,6 +114,8 @@ $(B)/aether-priv: src/priv/priv.c $(PRIVSRC) src/priv/policy.h $(LOGINSRC) src/l
 	$(CC) $(CFLAGS) $(LDFLAGS) $(AUTHINC) -o $@ src/priv/priv.c $(PRIVSRC) $(LOGINSRC) $(AUTHSRC) $(SODIUM)
 $(B)/aether-netd: src/netmgr/netd.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/netmgr/netd.c $(NETSRC) $(IPCSRC)
+$(B)/aether-dnsd: src/netmgr/dnsd.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 $(B)/aether-stored: src/storage/stored.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/storage/stored.c $(STORSRC) $(IPCSRC)
 
@@ -217,6 +219,9 @@ gui-headless-test: gui
 $(B)/aether-net: src/net/aether-net.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
+$(B)/aether-netctl: src/net/netctl.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+
 # Test-only init: no mounts, reboot(2) replaced by a message, short grace.
 $(T)/aether-init-test: $(INITSRC) $(INITHDR) | $(T)
 	$(CC) $(CFLAGS) $(LDFLAGS) -DAETHER_TEST -DAETHER_GRACE_MS=700 -o $@ $(INITSRC)
@@ -283,6 +288,9 @@ $(T)/test_priv: tests/test_priv.c src/priv/policy.c src/priv/policy.h | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_priv.c src/priv/policy.c
 $(T)/test_seat: tests/test_seat.c $(SEATSRC) src/seat/seat.h $(USERSRC) $(IPCSRC) $(SYSHDR) $(AUTHSRC) $(AUTHHDR) $(SODIUM) | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined $(AUTHINC) -o $@ tests/test_seat.c $(SEATSRC) $(USERSRC) $(IPCSRC) $(AUTHSRC) $(SODIUM)
+$(T)/test_environment: tests/test_environment.c src/netmgr/environment.c src/netmgr/environment.h | $(T)
+	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_environment.c src/netmgr/environment.c
+
 $(T)/test_netmgr: tests/test_netmgr.c $(NETSRC) $(IPCSRC) $(SYSHDR) | $(T)
 	$(CC) -std=gnu11 -O1 -g $(WARN) -Wno-unused-result -fsanitize=address,undefined -o $@ tests/test_netmgr.c $(NETSRC) $(IPCSRC)
 $(T)/test_storage: tests/test_storage.c $(STORSRC) $(IPCSRC) $(SYSHDR) | $(T)
@@ -304,7 +312,7 @@ $(T)/test_swap: tests/test_swap.c $(SWAPSRC) src/storage/swap.h $(STORSRC) $(IPC
 $(T)/test_state: tests/test_state.c $(STATESRC) src/state/state.h $(C)/config.c src/ipc/aperm.c | $(T)
 	$(CC) $(P1FLAGS) -o $@ tests/test_state.c $(STATESRC) $(C)/config.c src/ipc/aperm.c
 
-NEWTEST := $(T)/test_boot $(T)/test_install $(T)/test_swap $(T)/test_state $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg $(T)/test_auth $(T)/test_sessiond $(T)/test_seat $(T)/test_priv
+NEWTEST := $(T)/test_boot $(T)/test_install $(T)/test_swap $(T)/test_state $(T)/test_alog $(T)/test_bootstate $(T)/test_config_edit $(T)/test_hw $(T)/test_ipc $(T)/test_users $(T)/test_netmgr $(T)/test_environment $(T)/test_storage $(T)/test_storage_p1 $(T)/test_svcreg $(T)/test_auth $(T)/test_sessiond $(T)/test_seat $(T)/test_priv
 unit: $(NEWTEST) $(T)/test_phase3 $(T)/test_service_order $(T)/test_service_load $(T)/test_config $(T)/test_initlib $(T)/test_pm_unit $(T)/test_gui_unit $(ASSTEST)
 	$(T)/test_alog
 	$(T)/test_bootstate
@@ -313,6 +321,7 @@ unit: $(NEWTEST) $(T)/test_phase3 $(T)/test_service_order $(T)/test_service_load
 	$(T)/test_ipc
 	$(T)/test_users
 	$(T)/test_netmgr
+	$(T)/test_environment
 	$(T)/test_storage
 	$(T)/test_storage_p1
 	$(T)/test_boot
@@ -369,6 +378,8 @@ integration: all $(B)/busybox $(T)/aether-init-test $(T)/aether-init-test-mounts
 	tests/test_config_cli.sh
 	tests/test_mkinitramfs.sh
 	tests/test_net.sh
+	tests/test_netctl.sh
+	python3 tests/test_dnsd.py $(B)/aether-dnsd
 	tests/integration-init.sh
 	tests/integration-ass.sh
 	bash tests/integration-core.sh
@@ -419,6 +430,10 @@ qemu-ass-test: all
 # QEMU test of Aether Core v0.2 (boot targets, ASS services, hardware discovery, aether CLI, rescue).
 qemu-core-test: all
 	bash tests/qemu-core-test.sh
+
+# QEMU virtio NIC, environment detection, netd apply, DHCPv4, local resolver (needs QEMU + a kernel).
+qemu-network-test: all
+	bash tests/qemu-network-test.sh
 
 # Phase 1: persistent disk image (ext4 rootfs) + initramfs handoff.
 disk-rootfs: all

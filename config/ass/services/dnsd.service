@@ -1,0 +1,8 @@
+# Local caching DNS forwarder. Upstream servers are maintained in /etc/aether/resolv.upstream.
+NAME=dnsd
+DESCRIPTION=Local caching DNS resolver
+TYPE=simple
+EXEC=/bin/aether-dnsd
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user

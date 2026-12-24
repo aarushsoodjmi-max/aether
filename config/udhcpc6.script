@@ -1,0 +1,24 @@
+#!/bin/sh
+# BusyBox udhcpc6 event handler. All variables originate from the DHCPv6 lease.
+RESOLV="${AETHER_RESOLV_CONF:-/etc/resolv.conf}"
+UPSTREAM="${AETHER_UPSTREAM_RESOLV_CONF:-/etc/aether/resolv.upstream}"
+case "$1" in
+ deconfig)
+   /bin/ip -6 addr flush dev "$interface" scope global 2>/dev/null || true
+   ;;
+ bound|renew)
+   # BusyBox udhcpc6 exports ipv6 and ipv6prefix when IA_NA is granted.
+   if [ -n "$ipv6" ] && [ -n "$ipv6prefix" ]; then
+     /bin/ip -6 addr replace "$ipv6/$ipv6prefix" dev "$interface" || exit 1
+   fi
+   if [ -n "$dns" ]; then
+     tmp="${UPSTREAM}.aether.$$"
+     : > "$tmp" || exit 1
+     for ns in $dns; do printf 'nameserver %s\n' "$ns" >> "$tmp"; done
+     chmod 0644 "$tmp"
+     mv -f "$tmp" "$UPSTREAM"
+     printf 'nameserver 127.0.0.1\noptions timeout:2 attempts:2\n' > "$RESOLV"
+   fi
+   ;;
+esac
+exit 0

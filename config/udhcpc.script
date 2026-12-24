@@ -1,7 +1,7 @@
 #!/bin/sh
 # udhcpc event handler: apply the lease. Used by aether-net for DHCP=yes.
-# STATUS: written but not exercised (no DHCP server available in the tests).
 RESOLV="${AETHER_RESOLV_CONF:-/etc/resolv.conf}"
+UPSTREAM="${AETHER_UPSTREAM_RESOLV_CONF:-/etc/aether/resolv.upstream}"
 case "$1" in
 deconfig)
     /bin/ifconfig "$interface" 0.0.0.0
@@ -15,8 +15,12 @@ bound|renew)
             break
         done
     fi
-    : > "$RESOLV"
-    for ns in $dns; do echo "nameserver $ns" >> "$RESOLV"; done
+    if [ -n "$dns" ]; then      # a lease without DNS servers keeps the previous ones
+        : > "$UPSTREAM.$$"
+        for ns in $dns; do echo "nameserver $ns" >> "$UPSTREAM.$$"; done
+        mv -f "$UPSTREAM.$$" "$UPSTREAM"
+    fi
+    printf 'nameserver 127.0.0.1\noptions timeout:2 attempts:2\n' > "$RESOLV"
     ;;
 esac
 exit 0

@@ -136,7 +136,51 @@ static int copy_file(const char *src, const char *dst, char *err)
 int repo_fetch(const char *base, const char *rel, const char *dst, char *err)
 {
     if (!valid_token(rel) || strchr(rel, '/') || !valid_token(base)) { set_err(err, "bad repository location"); return -1; }
-    if (!strncmp(base, "http://", 7) || !strncmp(base, "https://", 8)) {
+    if (!strncmp(base, "https://", 8)) {
+        char *url = xsprintf("%s/%s", base, rel);
+        char *tmp = xsprintf("%s.part", dst);
+        const char *ca = "/etc/aether/certs/ca-bundle.crt";
+        struct stat sb;
+        pid_t pid = fork();
+        if (pid < 0) {
+            set_err(err, "fork: %s", strerror(errno));
+            free(url); free(tmp); return -1;
+        }
+        if (pid == 0) {
+            if (lstat(ca, &sb) == 0) {
+                if (!S_ISREG(sb.st_mode) || sb.st_uid != 0 || (sb.st_mode & 022) != 0) {
+                    fprintf(stderr, "aether-pm: refusing unsafe CA bundle: %s\n", ca);
+                    _exit(126);
+                }
+                char *av[] = { "curl", "--fail", "--silent", "--show-error", "--location",
+                    "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2",
+                    "--max-redirs", "5", "--cacert", (char *)ca, "--output", tmp, url, NULL };
+                execv("/usr/bin/curl", av);
+                if (errno == ENOENT) execv("/bin/curl", av);
+            } else if (errno == ENOENT) {
+                char *av[] = { "curl", "--fail", "--silent", "--show-error", "--location",
+                    "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2",
+                    "--max-redirs", "5", "--output", tmp, url, NULL };
+                execv("/usr/bin/curl", av);
+                if (errno == ENOENT) execv("/bin/curl", av);
+            } else {
+                fprintf(stderr, "aether-pm: cannot inspect CA bundle: %s\n", strerror(errno));
+                _exit(126);
+            }
+            _exit(127);
+        }
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) {
+            set_err(err, "wait for HTTPS transfer: %s", strerror(errno));
+            unlink(tmp); free(url); free(tmp); return -1;
+        }
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || rename(tmp, dst) != 0) {
+            set_err(err, "verified HTTPS download failed (needs curl and a trusted CA): %s", url);
+            unlink(tmp); free(url); free(tmp); return -1;
+        }
+        free(url); free(tmp); return 0;
+    }
+    if (!strncmp(base, "http://", 7)) {
         char *url = xsprintf("%s/%s", base, rel), *tmp = xsprintf("%s.part", dst); pid_t pid = fork();
         if (pid < 0) { set_err(err, "fork: %s", strerror(errno)); free(url); free(tmp); return -1; }
         if (pid == 0) { execlp("wget", "wget", "-q", "-O", tmp, url, (char *)NULL); execlp("curl", "curl", "-fsSL", "-o", tmp, url, (char *)NULL); _exit(127); }

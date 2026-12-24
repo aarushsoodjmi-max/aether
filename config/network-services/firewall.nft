@@ -1,0 +1,20 @@
+#!/usr/sbin/nft -f
+# Default-deny inbound. Copy to /etc/aether/firewall.nft (root-owned, not group/world writable),
+# review it, then: aether network firewall apply        Requires nft, which the image does not ship.
+flush ruleset
+table inet aether_filter {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+    ip protocol icmp accept
+    meta l4proto ipv6-icmp accept
+    udp sport 67 udp dport 68 accept
+    udp sport 547 udp dport 546 accept
+    # Uncomment only if an SSH server is installed and should be reachable:
+    # tcp dport 22 ct state new limit rate 10/minute accept
+  }
+  chain forward { type filter hook forward priority filter; policy drop; }
+  chain output  { type filter hook output priority filter; policy accept; }
+}

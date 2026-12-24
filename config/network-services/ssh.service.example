@@ -1,0 +1,16 @@
+# Optional SSH server (dropbear is not in the image). Public-key only, no root login.
+NAME=ssh
+DESCRIPTION=Hardened Dropbear SSH server
+TYPE=simple
+EXEC=/usr/sbin/dropbear
+ARG=-F
+ARG=-E
+ARG=-R
+ARG=-s
+ARG=-w
+ARG=-p
+ARG=22
+RESTART=on-failure
+MAX_RESTARTS=5
+START_GRACE_MS=500
+STOP_TIMEOUT_MS=3000

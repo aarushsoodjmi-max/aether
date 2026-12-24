@@ -1,0 +1,13 @@
+# BusyBox NTP client. Synchronizes the system clock after networking is available.
+NAME=ntpd
+DESCRIPTION=Network time synchronization
+TYPE=simple
+EXEC=/bin/ntpd
+ARG=-n
+ARG=-p
+ARG=pool.ntp.org
+ARG=-p
+ARG=time.cloudflare.com
+RESTART=on-failure
+MAX_RESTARTS=5
+WANTED_BY=multi-user

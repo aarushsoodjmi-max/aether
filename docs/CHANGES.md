@@ -173,3 +173,10 @@ Details: `ipc.md`, `security.md`, `users-sessions.md`, `networking.md`, `storage
 **Changed (existing files)**: `src/cli/aether.c` (dispatch, usage, `service` hook, `system audit`/`status` hook), `config/services/ass.conf` (`EXEC=/bin/aether-svcd-start`), `config/gui/aether-session`, `Makefile`, `tools/build-rootfs.sh`, docs. Nothing removed; no existing test deleted or weakened.
 
 **Not done / limits**: no password login (accounts are locked), no live network configuration, no formatting/partitioning, no QEMU or hardware evidence. See `STATUS.md`.
+
+## Phase 4 networking (partial), 2026-12-24
+
+Added central environment detection, IPv6 (static, DHCPv6, SLAAC, observation), DNS forwarder, NTP service,
+`netd` apply, capability and rfkill inventory, `aether-netctl`, verified-HTTPS repository transport and kernel
+options for IPv6/TUN/WireGuard/nftables. Wi-Fi, firewall, VPN and SSH userland is not packaged. Details and
+limits: `docs/networking.md`; evidence: `docs/networking-validation.md`. Exit criteria for Phase 4 are not met.

@@ -4,9 +4,11 @@
  * outside and are length-bounded); silence the compiler's "may be truncated" notice for this file. */
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 #include "netmgr.h"
+#include "environment.h"
 #include "../ipc/aperm.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +22,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -40,10 +43,11 @@ typedef struct {
     unsigned flags;
     int  type;                          /* ARPHRD_* */
     int  wireless;
+    char driver[64];
     int  loopback;
     char mac[24];
     int  naddr;
-    char addr[NM_MAX_ADDR][24];         /* "a.b.c.d/n" */
+    char addr[NM_MAX_ADDR][INET6_ADDRSTRLEN + 5];         /* "a.b.c.d/n" */
 } IfInfo;
 
 typedef struct {
@@ -60,18 +64,24 @@ typedef struct {
     char iface[NM_NAME];
     int  has_addr;  struct in_addr addr;  int prefix;
     int  has_gw;    struct in_addr gw;
+    int  has_addr6; struct in6_addr addr6; int prefix6;
+    int  has_gw6;   struct in6_addr gw6;
     int  ndns;      struct in_addr dns[3];
+    int  ndns6;     struct in6_addr dns6[3];
     int  dhcp;
+    int  dhcp6, slaac;
+    int has_wifi; char wifi_ssid[33], wifi_psk[65], wifi_country[3];
 } Profile;
 
 typedef struct {
     int  has_default;
-    char gw[16];                        /* "" when on-link */
+    char gw[INET6_ADDRSTRLEN];          /* "" when on-link */
+    int family;
     char dev[NM_NAME];
     long metric;
 } RouteInfo;
 
-typedef struct { int n; char ns[8][16]; } DnsInfo;
+typedef struct { int n; char ns[8][INET6_ADDRSTRLEN]; } DnsInfo;
 
 struct NetMgr {
     char     root[1024];
@@ -85,6 +95,7 @@ struct NetMgr {
     long long last_tick_ms;
     time_t   started;
     char     snap[8192];
+    AetherEnvironment environment;
 };
 
 /* ---------------------------------------------------------------- helpers */
@@ -208,6 +219,21 @@ static uint32_t prefix_mask(int prefix)             /* network byte order */
     return prefix == 0 ? 0 : htonl(~0u << (32 - prefix));
 }
 
+static int parse_cidr6(const char *s, struct in6_addr *a, int *prefix)
+{
+    char tmp[INET6_ADDRSTRLEN + 8], *slash, *e;
+    unsigned long p;
+    if (strlen(s) >= sizeof(tmp)) return 0;
+    snprintf(tmp, sizeof(tmp), "%s", s);
+    slash = strchr(tmp, '/');
+    if (!slash) return 0;
+    *slash++ = '\0';
+    errno = 0; p = strtoul(slash, &e, 10);
+    if (!*slash || *e || errno || p > 128 || inet_pton(AF_INET6, tmp, a) != 1) return 0;
+    *prefix = (int)p;
+    return 1;
+}
+
 static int mask_prefix(uint32_t mask_nbo)
 {
     uint32_t m = ntohl(mask_nbo);
@@ -290,7 +316,39 @@ static void load_iface(const NetMgr *nm, IfInfo *ii)
         ii->wireless = 1;
     if (pjoin(nm, path, sizeof(path), "/sys/class/net/%s/phy80211", ii->name) == 0 && stat(path, &st) == 0)
         ii->wireless = 1;
+    if (pjoin(nm, path, sizeof(path), "/sys/class/net/%s/device/driver", ii->name) == 0) {
+        char target[256];
+        ssize_t nr = readlink(path, target, sizeof(target) - 1);
+        if (nr > 0) {
+            char *base;
+            target[nr] = '\0';
+            base = strrchr(target, '/');
+            snprintf(ii->driver, sizeof(ii->driver), "%s", base ? base + 1 : target);
+        }
+    }
     ii->loopback = (ii->flags & IFF_LOOPBACK) || ii->type == 772 || strcmp(ii->name, "lo") == 0;
+}
+
+
+static int mask_prefix6(const struct in6_addr *mask)
+{
+    int bits = 0, zero_seen = 0;
+    for (size_t i = 0; i < sizeof(mask->s6_addr); i++) {
+        for (int b = 7; b >= 0; b--) {
+            int set = (mask->s6_addr[i] >> b) & 1;
+            if (!set) zero_seen = 1;
+            else if (zero_seen) return -1;
+            else bits++;
+        }
+    }
+    return bits;
+}
+
+static void add_addr6(IfInfo *ii, const struct in6_addr *a, int prefix)
+{
+    char b[INET6_ADDRSTRLEN];
+    if (ii->naddr >= NM_MAX_ADDR || !inet_ntop(AF_INET6, a, b, sizeof(b))) return;
+    snprintf(ii->addr[ii->naddr++], sizeof(ii->addr[0]), "%s/%d", b, prefix);
 }
 
 static void add_addr(IfInfo *ii, struct in_addr a, int prefix)
@@ -311,12 +369,17 @@ static void fill_addrs(const NetMgr *nm, IfInfo *ifs, int n)
         if (getifaddrs(&ifa) != 0)
             return;
         for (p = ifa; p; p = p->ifa_next) {
-            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET || !p->ifa_netmask)
-                continue;
-            for (int i = 0; i < n; i++)
-                if (strcmp(ifs[i].name, p->ifa_name) == 0)
+            for (int i = 0; i < n; i++) {
+                if (!p->ifa_addr || !p->ifa_netmask || strcmp(ifs[i].name, p->ifa_name) != 0) continue;
+                if (p->ifa_addr->sa_family == AF_INET) {
                     add_addr(&ifs[i], ((struct sockaddr_in *)(void *)p->ifa_addr)->sin_addr,
                              mask_prefix(((struct sockaddr_in *)(void *)p->ifa_netmask)->sin_addr.s_addr));
+                } else if (p->ifa_addr->sa_family == AF_INET6) {
+                    int prefix = mask_prefix6(&((struct sockaddr_in6 *)(void *)p->ifa_netmask)->sin6_addr);
+                    if (prefix >= 0)
+                        add_addr6(&ifs[i], &((struct sockaddr_in6 *)(void *)p->ifa_addr)->sin6_addr, prefix);
+                }
+            }
         }
         freeifaddrs(ifa);
     } else {
@@ -327,15 +390,18 @@ static void fill_addrs(const NetMgr *nm, IfInfo *ifs, int n)
         if (pjoin(nm, path, sizeof(path), "/run/aether/addrs") < 0 || slurp(path, buf, sizeof(buf)) < 0)
             return;
         for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
-            char ifn[NM_NAME], cidr[32];
-            struct in_addr a;
+            char ifn[NM_NAME], cidr[64];
+            struct in_addr a4;
+            struct in6_addr a6;
             int prefix;
 
-            if (sscanf(l, "%15s %31s", ifn, cidr) != 2 || !aperm_valid_ifname(ifn) || !parse_cidr(cidr, &a, &prefix))
+            if (sscanf(l, "%15s %63s", ifn, cidr) != 2 || !aperm_valid_ifname(ifn))
                 continue;
-            for (int i = 0; i < n; i++)
-                if (strcmp(ifs[i].name, ifn) == 0)
-                    add_addr(&ifs[i], a, prefix);
+            for (int i = 0; i < n; i++) {
+                if (strcmp(ifs[i].name, ifn) != 0) continue;
+                if (parse_cidr(cidr, &a4, &prefix)) add_addr(&ifs[i], a4, prefix);
+                else if (parse_cidr6(cidr, &a6, &prefix)) add_addr6(&ifs[i], &a6, prefix);
+            }
         }
     }
 }
@@ -416,6 +482,7 @@ static void load_route(const NetMgr *nm, RouteInfo *ri)
         if (ri->has_default && metric >= ri->metric)
             continue;
         ri->has_default = 1;
+        ri->family = AF_INET;
         ri->metric = metric;
         snprintf(ri->dev, sizeof(ri->dev), "%s", dev);
         if ((flags & 2) && gw != 0)
@@ -423,30 +490,68 @@ static void load_route(const NetMgr *nm, RouteInfo *ri)
         else
             ri->gw[0] = '\0';
     }
+    if (!ri->has_default &&
+        pjoin(nm, path, sizeof(path), "/proc/net/ipv6_route") == 0 &&
+        slurp(path, buf, 32768) >= 0) {
+        for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+            char dst[33], dpre[3], src[33], spre[3], next[33], met[9], ref[9], use[9], flags_s[9], dev[NM_NAME];
+            unsigned long metric, flags;
+            unsigned char bytes[16];
+            int zero = 1;
+            if (sscanf(l, "%32s %2s %32s %2s %32s %8s %8s %8s %8s %15s",
+                       dst,dpre,src,spre,next,met,ref,use,flags_s,dev) != 10) continue;
+            if (strcmp(dpre, "00") || !aperm_valid_ifname(dev)) continue;
+            for (int k = 0; k < 32; k++) if (dst[k] != '0') zero = 0;
+            if (!zero) continue;
+            errno = 0; metric = strtoul(met, NULL, 16);
+            flags = strtoul(flags_s, NULL, 16);
+            if (errno || !(flags & 1ul) || (ri->has_default && (long)metric >= ri->metric)) continue;
+            zero = 1;
+            for (int k = 0; k < 32; k++) if (next[k] != '0') zero = 0;
+            ri->has_default = 1;
+            ri->family = AF_INET6;
+            ri->metric = (long)metric;
+            snprintf(ri->dev, sizeof(ri->dev), "%s", dev);
+            ri->gw[0] = '\0';
+            if (!zero) {
+                int valid = 1;
+                for (int k = 0; k < 16; k++) {
+                    char pair[3] = { next[k*2], next[k*2+1], 0 };
+                    char *ep = NULL;
+                    unsigned long v = strtoul(pair, &ep, 16);
+                    if (!ep || *ep) { valid = 0; break; }
+                    bytes[k] = (unsigned char)v;
+                }
+                if (!valid || !inet_ntop(AF_INET6, bytes, ri->gw, sizeof(ri->gw)))
+                    ri->gw[0] = '\0';
+            }
+        }
+    }
     free(buf);
 }
 
 static void load_dns(const NetMgr *nm, DnsInfo *di)
 {
     char path[1400], *buf, *save = NULL;
-
     memset(di, 0, sizeof(*di));
     buf = malloc(16384);
-    if (!buf)
-        return;
+    if (!buf) return;
     if (pjoin(nm, path, sizeof(path), "/etc/resolv.conf") < 0 || slurp(path, buf, 16384) < 0) {
         free(buf);
         return;
     }
     for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
         char *t = trim(l), *v;
-        struct in_addr a;
-
-        if (strncmp(t, "nameserver", 10) != 0 || (t[10] != ' ' && t[10] != '\t'))
-            continue;
+        struct in_addr a4;
+        struct in6_addr a6;
+        if (strncmp(t, "nameserver", 10) != 0 || (t[10] != ' ' && t[10] != '\t')) continue;
         v = trim(t + 10);
-        if (parse_ipv4(v, &a) && di->n < 8) {
-            addr_str(a, di->ns[di->n]);
+        if (di->n >= 8) break;
+        if (parse_ipv4(v, &a4)) {
+            addr_str(a4, di->ns[di->n]);
+            di->n++;
+        } else if (inet_pton(AF_INET6, v, &a6) == 1) {
+            inet_ntop(AF_INET6, &a6, di->ns[di->n], sizeof(di->ns[di->n]));
             di->n++;
         }
     }
@@ -469,8 +574,14 @@ static int profile_validate(const Profile *p, char *err, size_t esz)
         snprintf(err, esz, "GATEWAY is not on the ADDRESS subnet");
         return -1;
     }
-    if (!p->dhcp && !p->has_addr) {
-        snprintf(err, esz, "need ADDRESS or DHCP=yes");
+    if (p->has_gw6 && !p->has_addr6) {
+        snprintf(err, esz, "GATEWAY6 requires ADDRESS6"); return -1;
+    }
+    if (p->dhcp6 && (p->has_addr6 || p->has_gw6)) {
+        snprintf(err, esz, "DHCP6=yes conflicts with static IPv6 settings"); return -1;
+    }
+    if (!p->dhcp && !p->has_addr && !p->has_addr6 && !p->dhcp6 && !p->slaac) {
+        snprintf(err, esz, "need ADDRESS, ADDRESS6, DHCP=yes, DHCP6=yes or SLAAC=yes");
         return -1;
     }
     return 0;
@@ -478,29 +589,21 @@ static int profile_validate(const Profile *p, char *err, size_t esz)
 
 static int parse_dns_list(const char *v, Profile *p, char *err, size_t esz)
 {
-    char tmp[128], *save = NULL;
-
-    if (strlen(v) >= sizeof(tmp)) {
-        snprintf(err, esz, "DNS list too long");
-        return -1;
-    }
+    char tmp[256], *save = NULL;
+    if (strlen(v) >= sizeof(tmp)) { snprintf(err, esz, "DNS list too long"); return -1; }
     snprintf(tmp, sizeof(tmp), "%s", v);
-    p->ndns = 0;
+    p->ndns = p->ndns6 = 0;
     for (char *t = strtok_r(tmp, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
-        if (p->ndns >= 3) {
-            snprintf(err, esz, "at most 3 DNS servers");
-            return -1;
-        }
-        if (!parse_ipv4(trim(t), &p->dns[p->ndns])) {
-            snprintf(err, esz, "DNS: not an IPv4 address");
-            return -1;
-        }
-        p->ndns++;
+        t = trim(t);
+        if (inet_pton(AF_INET, t, &p->dns[p->ndns]) == 1) {
+            if (p->ndns >= 3) { snprintf(err, esz, "at most 3 IPv4 DNS servers"); return -1; }
+            p->ndns++;
+        } else if (inet_pton(AF_INET6, t, &p->dns6[p->ndns6]) == 1) {
+            if (p->ndns6 >= 3) { snprintf(err, esz, "at most 3 IPv6 DNS servers"); return -1; }
+            p->ndns6++;
+        } else { snprintf(err, esz, "DNS: invalid IPv4/IPv6 address"); return -1; }
     }
-    if (!p->ndns) {
-        snprintf(err, esz, "DNS list is empty");
-        return -1;
-    }
+    if (!p->ndns && !p->ndns6) { snprintf(err, esz, "DNS list is empty"); return -1; }
     return 0;
 }
 
@@ -508,7 +611,7 @@ static int parse_dns_list(const char *v, Profile *p, char *err, size_t esz)
 static int profile_parse(const char *text, Profile *p, char *err, size_t esz)
 {
     const char *s = text;
-    int ln = 0, seen_iface = 0, seen_dns = 0, seen_dhcp = 0;
+    int ln = 0, seen_iface = 0, seen_dns = 0, seen_dhcp = 0, seen_dhcp6 = 0, seen_slaac = 0;
 
     memset(p, 0, sizeof(*p));
     while (*s) {
@@ -554,6 +657,18 @@ static int profile_parse(const char *text, Profile *p, char *err, size_t esz)
                 return -1;
             }
             p->has_gw = 1;
+        } else if (!strcmp(k, "ADDRESS6")) {
+            if (p->has_addr6 || !parse_cidr6(v, &p->addr6, &p->prefix6)) {
+                snprintf(err, esz, "line %d: bad or duplicate ADDRESS6 (want IPv6/prefix)", ln);
+                return -1;
+            }
+            p->has_addr6 = 1;
+        } else if (!strcmp(k, "GATEWAY6")) {
+            if (p->has_gw6 || inet_pton(AF_INET6, v, &p->gw6) != 1) {
+                snprintf(err, esz, "line %d: bad or duplicate GATEWAY6", ln);
+                return -1;
+            }
+            p->has_gw6 = 1;
         } else if (!strcmp(k, "DNS")) {
             if (seen_dns++ || parse_dns_list(v, p, e2, sizeof(e2)) < 0) {
                 snprintf(err, esz, "line %d: %s", ln, e2[0] ? e2 : "duplicate DNS");
@@ -561,10 +676,24 @@ static int profile_parse(const char *text, Profile *p, char *err, size_t esz)
             }
         } else if (!strcmp(k, "DHCP")) {
             if (seen_dhcp++ || (strcmp(v, "yes") && strcmp(v, "no"))) {
-                snprintf(err, esz, "line %d: DHCP must be yes or no (once)", ln);
-                return -1;
+                snprintf(err, esz, "line %d: DHCP must be yes or no (once)", ln); return -1;
             }
             p->dhcp = strcmp(v, "yes") == 0;
+        } else if (!strcmp(k, "DHCP6")) {
+            if (seen_dhcp6++ || (strcmp(v, "yes") && strcmp(v, "no"))) { snprintf(err, esz, "line %d: DHCP6 must be yes or no", ln); return -1; }
+            p->dhcp6 = strcmp(v, "yes") == 0;
+        } else if (!strcmp(k, "SLAAC")) {
+            if (seen_slaac++ || (strcmp(v, "yes") && strcmp(v, "no"))) { snprintf(err, esz, "line %d: SLAAC must be yes or no", ln); return -1; }
+            p->slaac = strcmp(v, "yes") == 0;
+        } else if (!strcmp(k, "WIFI_SSID")) {
+            if (p->has_wifi || !*v || strlen(v) > 32) { snprintf(err, esz, "line %d: bad or duplicate WIFI_SSID", ln); return -1; }
+            snprintf(p->wifi_ssid, sizeof(p->wifi_ssid), "%s", v); p->has_wifi = 1;
+        } else if (!strcmp(k, "WIFI_PSK")) {
+            if (!*v || strlen(v) < 8 || strlen(v) > 64) { snprintf(err, esz, "line %d: WIFI_PSK must be 8..64 characters", ln); return -1; }
+            snprintf(p->wifi_psk, sizeof(p->wifi_psk), "%s", v);
+        } else if (!strcmp(k, "WIFI_COUNTRY")) {
+            if (strlen(v) != 2 || !isalpha((unsigned char)v[0]) || !isalpha((unsigned char)v[1])) { snprintf(err, esz, "line %d: WIFI_COUNTRY must be two letters", ln); return -1; }
+            p->wifi_country[0] = (char)toupper((unsigned char)v[0]); p->wifi_country[1] = (char)toupper((unsigned char)v[1]);
         } else {
             snprintf(err, esz, "line %d: unknown key", ln);
             return -1;
@@ -573,6 +702,9 @@ static int profile_parse(const char *text, Profile *p, char *err, size_t esz)
     if (!seen_iface) {
         snprintf(err, esz, "IFACE is required");
         return -1;
+    }
+    if (p->has_wifi != (p->wifi_psk[0] != '\0')) {
+        snprintf(err, esz, "WIFI_SSID and WIFI_PSK must be configured together"); return -1;
     }
     return profile_validate(p, err, esz);
 }
@@ -591,33 +723,64 @@ static void profile_render(const Profile *p, char *out, size_t sz)
         addr_str(p->gw, b);
         l += (size_t)snprintf(out + l, sz - l, "GATEWAY=%s\n", b);
     }
-    if (p->ndns) {
+    if (p->has_addr6) {
+        char a6[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, &p->addr6, a6, sizeof(a6));
+        l += (size_t)snprintf(out + l, sz - l, "ADDRESS6=%s/%d\n", a6, p->prefix6);
+    }
+    if (p->has_gw6) {
+        char g6[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, &p->gw6, g6, sizeof(g6));
+        l += (size_t)snprintf(out + l, sz - l, "GATEWAY6=%s\n", g6);
+    }
+    if (p->ndns || p->ndns6) {
         l += (size_t)snprintf(out + l, sz - l, "DNS=");
         for (int i = 0; i < p->ndns; i++) {
             addr_str(p->dns[i], b);
             l += (size_t)snprintf(out + l, sz - l, "%s%s", i ? "," : "", b);
         }
+        for (int i = 0; i < p->ndns6; i++) {
+            char a6[INET6_ADDRSTRLEN];
+            inet_ntop(AF_INET6, &p->dns6[i], a6, sizeof(a6));
+            l += (size_t)snprintf(out + l, sz - l, "%s%s", (p->ndns || i) ? "," : "", a6);
+        }
         l += (size_t)snprintf(out + l, sz - l, "\n");
     }
-    if (p->dhcp)
-        snprintf(out + l, sz - l, "DHCP=yes\n");
+    if (p->dhcp) l += (size_t)snprintf(out + l, sz - l, "DHCP=yes\n");
+    if (p->dhcp6) l += (size_t)snprintf(out + l, sz - l, "DHCP6=yes\n");
+    if (p->slaac) l += (size_t)snprintf(out + l, sz - l, "SLAAC=yes\n");
+    if (p->has_wifi) {
+        l += (size_t)snprintf(out + l, sz - l, "WIFI_SSID=%s\nWIFI_PSK=%s\n", p->wifi_ssid, p->wifi_psk);
+        if (p->wifi_country[0]) (void)snprintf(out + l, sz - l, "WIFI_COUNTRY=%s\n", p->wifi_country);
+    }
 }
 
 static void profile_summary(const Profile *p, char *out, size_t sz)
 {
-    char a[16], g[16];
-
-    if (p->dhcp) {
-        snprintf(out, sz, "dhcp");
+    char a[INET6_ADDRSTRLEN + 8], g[INET6_ADDRSTRLEN];
+    if (p->has_wifi) {
+        snprintf(out, sz, "wifi %s", p->wifi_ssid);
+        return;
+    }
+    if (p->dhcp || p->dhcp6 || p->slaac) {
+        snprintf(out, sz, "%s%s%s", p->dhcp ? "dhcp4" : "", p->dhcp6 ? (p->dhcp ? "+dhcp6" : "dhcp6") : "", p->slaac ? ((p->dhcp || p->dhcp6) ? "+slaac" : "slaac") : "");
+        return;
+    }
+    if (p->has_addr6) {
+        char ip[INET6_ADDRSTRLEN];
+        (void)inet_ntop(AF_INET6, &p->addr6, ip, sizeof(ip));
+        snprintf(a, sizeof(a), "%s/%d", ip, p->prefix6);
+        if (p->has_gw6) {
+            (void)inet_ntop(AF_INET6, &p->gw6, g, sizeof(g));
+            snprintf(out, sz, "static6 %s gateway %s", a, g);
+        } else snprintf(out, sz, "static6 %s", a);
         return;
     }
     addr_str(p->addr, a);
     if (p->has_gw) {
         addr_str(p->gw, g);
         snprintf(out, sz, "static %s/%d gateway %s", a, p->prefix, g);
-    } else {
-        snprintf(out, sz, "static %s/%d", a, p->prefix);
-    }
+    } else snprintf(out, sz, "static %s/%d", a, p->prefix);
 }
 
 /* Load <root>/etc/aether/network/IFACE.conf. 0 ok, 1 absent, -1 unusable (err set). */
@@ -641,6 +804,12 @@ static int profile_load(const NetMgr *nm, const char *ifn, Profile *p, char *err
         return -1;
     }
     free(txt);
+    if (p->wifi_psk[0]) {
+        struct stat st;
+        if (stat(path, &st) != 0 || (st.st_mode & 0077)) {
+            snprintf(err, esz, "Wi-Fi PSK profile must be mode 0600"); return -1;
+        }
+    }
     if (strcmp(p->iface, ifn) != 0) {
         snprintf(err, esz, "IFACE=%s does not match the file name", p->iface);
         return -1;
@@ -815,6 +984,16 @@ NetMgr *netmgr_new(const char *root)
             nm->root[--n] = '\0';
     }
     nm->started = time(NULL);
+    {
+        const char *ov = getenv("AETHER_ENV");
+
+        /* A bad or contradictory override is rejected, never obeyed. Networking still starts, labelled unknown. */
+        if (aether_environment_detect(nm->root, ov, &nm->environment) < 0) {
+            memset(&nm->environment, 0, sizeof(nm->environment));
+            snprintf(nm->environment.evidence, sizeof(nm->environment.evidence),
+                     "override AETHER_ENV='%.32s' rejected (invalid, or contradicts detected hardware)", ov ? ov : "");
+        }
+    }
     netmgr_refresh(nm);
     return nm;
 }
@@ -824,7 +1003,49 @@ void netmgr_free(NetMgr *nm)
     free(nm);
 }
 
+void netmgr_publish_environment(const NetMgr *nm)
+{
+    char dir[1300], path[1400];
+
+    if (pjoin(nm, dir, sizeof(dir), "/run/aether") < 0 || pjoin(nm, path, sizeof(path), "/run/aether/environment") < 0)
+        return;
+    if (mkdir(dir, 0755) != 0 && errno == ENOENT) {     /* bare tree: create <root>/run first */
+        char run[1300];
+
+        if (pjoin(nm, run, sizeof(run), "/run") < 0)
+            return;
+        (void)mkdir(run, 0755);
+        (void)mkdir(dir, 0755);
+    }
+    (void)aether_environment_save(path, &nm->environment);
+}
+
+void netmgr_adopt_environment(NetMgr *nm)
+{
+    char path[1400];
+    AetherEnvironment e;
+
+    if (pjoin(nm, path, sizeof(path), "/run/aether/environment") == 0 && aether_environment_load(path, &e) == 0)
+        nm->environment = e;
+}
+
+const AetherEnvironment *netmgr_environment(const NetMgr *nm)
+{
+    return nm ? &nm->environment : NULL;
+}
+
 /* ---------------------------------------------------------------- handlers */
+
+static int m_environment(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    NetMgr *nm = ctx;
+    (void)who; (void)argc; (void)argv;
+    rl(r, "environment: %s", aether_environment_name(nm->environment.kind));
+    rl(r, "selection: %s", nm->environment.overridden ? "explicit override" : "automatic");
+    rl(r, "evidence: %s", nm->environment.evidence);
+    rl(r, "capability discovery: live kernel devices (independent of environment label)");
+    return 0;
+}
 
 static const IfInfo *find_if(const NetMgr *nm, const char *name)
 {
@@ -832,6 +1053,107 @@ static const IfInfo *find_if(const NetMgr *nm, const char *name)
         if (strcmp(nm->cur[i].name, name) == 0)
             return &nm->cur[i];
     return NULL;
+}
+
+static void report_rfkill(NetMgr *nm, AipcReply *r)
+{
+    char dirpath[512];
+    DIR *d;
+    struct dirent *de;
+    int found = 0;
+
+    if (pjoin(nm, dirpath, sizeof(dirpath), "/sys/class/rfkill") < 0 ||
+        !(d = opendir(dirpath))) {
+        rl(r, "rfkill: no rfkill devices exposed by kernel");
+        return;
+    }
+    while ((de = readdir(d)) != NULL) {
+        char path[640], type[64], name[128], soft[32], hard[32];
+        const char *fields[] = { "type", "name", "soft", "hard" };
+        char *values[] = { type, name, soft, hard };
+        const size_t caps[] = { sizeof(type), sizeof(name), sizeof(soft), sizeof(hard) };
+        int ok = 1;
+
+        if (strncmp(de->d_name, "rfkill", 6) != 0 ||
+            !isdigit((unsigned char)de->d_name[6]))
+            continue;
+        for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+            if (pjoin(nm, path, sizeof(path), "/sys/class/rfkill/%s/%s",
+                      de->d_name, fields[i]) < 0 ||
+                slurp(path, values[i], caps[i]) < 0) {
+                ok = 0;
+                break;
+            }
+            (void)trim(values[i]);
+        }
+        if (!ok)
+            continue;
+        rl(r, "rfkill %s: type=%s name=%s soft_blocked=%s hard_blocked=%s",
+           de->d_name, type, name,
+           strcmp(soft, "1") == 0 ? "yes" : strcmp(soft, "0") == 0 ? "no" : "unknown",
+           strcmp(hard, "1") == 0 ? "yes" : strcmp(hard, "0") == 0 ? "no" : "unknown");
+        found++;
+    }
+    closedir(d);
+    if (!found)
+        rl(r, "rfkill: no rfkill devices exposed by kernel");
+}
+
+static int m_capabilities(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    NetMgr *nm = ctx;
+    (void)who; (void)argc; (void)argv;
+    netmgr_refresh(nm);
+    rl(r, "environment hint: %s (does not imply device availability)",
+       aether_environment_name(nm->environment.kind));
+    report_rfkill(nm, r);
+    if (!nm->ncur) {
+        rl(r, "no network interfaces discovered");
+        return 0;
+    }
+    for (int i = 0; i < nm->ncur; i++) {
+        const IfInfo *ii = &nm->cur[i];
+        const char *kind = ii->loopback ? "loopback" : ii->wireless ? "wifi" :
+                           ii->type == 1 ? "ethernet" : "other";
+        rl(r, "%s: %s driver=%s carrier=%s mtu=%d", ii->name, kind,
+           ii->driver[0] ? ii->driver : "unknown",
+           ii->carrier < 0 ? "unknown" : ii->carrier ? "yes" : "no", ii->mtu);
+    }
+    rl(r, "wireless capability is reported only when the kernel exposes sysfs wireless/phy80211");
+    return 0;
+}
+
+/* Apply the already-validated shared profile set through the existing bring-up engine.
+ * No shell is involved and the path/arguments are fixed. This method is root-only. */
+static int m_apply(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
+{
+    pid_t pid;
+    int status = 0;
+    char *const av[] = { (char *)"/bin/aether-net", (char *)"up",
+                         (char *)"/etc/aether/network", NULL };
+    NetMgr *nm = ctx;
+
+    (void)who; (void)argc; (void)argv;
+    if (nm->root[0])
+        return aipc_fail(r, AIPC_E_FAILED,
+                         "live network apply is disabled for an alternate root");
+    pid = fork();
+    if (pid < 0)
+        return aipc_fail(r, AIPC_E_FAILED, "cannot start network configuration: %s", strerror(errno));
+    if (pid == 0) {
+        execv(av[0], av);
+        _exit(127);
+    }
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        return aipc_fail(r, AIPC_E_FAILED, "cannot wait for network configuration: %s", strerror(errno));
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return aipc_fail(r, AIPC_E_FAILED, "network configuration failed (exit=%d signal=%d)",
+                         WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+                         WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    rl(r, "network profiles applied using aether-net");
+    return 0;
 }
 
 static int m_status(void *ctx, const AipcCaller *who, int argc, char **argv, AipcReply *r)
@@ -1043,9 +1365,35 @@ static int m_profile(void *ctx, const AipcCaller *who, int argc, char **argv, Ai
         addr_str(p.gw, b);
         rl(r, "gateway: %s", b);
     }
+    if (p.has_addr6) {
+        char a6[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, &p.addr6, a6, sizeof(a6));
+        rl(r, "address6: %s/%d", a6, p.prefix6);
+    }
+    if (p.has_gw6) {
+        char g6[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, &p.gw6, g6, sizeof(g6));
+        rl(r, "gateway6: %s", g6);
+    }
     for (int i = 0; i < p.ndns; i++) {
         addr_str(p.dns[i], b);
         rl(r, "dns: %s", b);
+    }
+    if (p.has_addr6) {
+        char a6[INET6_ADDRSTRLEN]; (void)inet_ntop(AF_INET6, &p.addr6, a6, sizeof(a6));
+        rl(r, "address6: %s/%d", a6, p.prefix6);
+    }
+    if (p.has_gw6) {
+        char g6[INET6_ADDRSTRLEN]; (void)inet_ntop(AF_INET6, &p.gw6, g6, sizeof(g6));
+        rl(r, "gateway6: %s", g6);
+    }
+    if (p.dhcp6) rl(r, "dhcp6: yes");
+    if (p.slaac) rl(r, "slaac: yes");
+    if (p.has_wifi) rl(r, "wifi: %s (WPA personal; PSK hidden)", p.wifi_ssid);
+    for (int i = 0; i < p.ndns6; i++) {
+        char a6[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, &p.dns6[i], a6, sizeof(a6));
+        rl(r, "dns: %s", a6);
     }
     return 0;
 }
@@ -1055,7 +1403,7 @@ static int m_profile_set(void *ctx, const AipcCaller *who, int argc, char **argv
     NetMgr *nm = ctx;
     Profile p;
     char err[160], dir[1300], path[1400], text[1024];
-    int method = 0, dhcp_key = -1, seen[5] = { 0 };
+    int method = 0, dhcp_key = -1, seen[9] = { 0 };
     struct stat st;
 
     (void)who;
@@ -1065,18 +1413,18 @@ static int m_profile_set(void *ctx, const AipcCaller *who, int argc, char **argv
     snprintf(p.iface, sizeof(p.iface), "%s", argv[0]);
     for (int i = 1; i < argc; i++) {
         char *eq = strchr(argv[i], '='), *k = argv[i], *v;
-        static const char *const keys[5] = { "ADDRESS", "GATEWAY", "DNS", "DHCP", "METHOD" };
+        static const char *const keys[9] = { "ADDRESS", "GATEWAY", "DNS", "DHCP", "METHOD", "ADDRESS6", "GATEWAY6", "DHCP6", "SLAAC" };
         int ki = -1;
 
         if (!eq)
             return aipc_fail(r, AIPC_E_INVALID_ARG, "expected KEY=VALUE, got '%s'", argv[i]);
         *eq = '\0';
         v = eq + 1;
-        for (int j = 0; j < 5; j++)
+        for (int j = 0; j < 9; j++)
             if (strcmp(k, keys[j]) == 0)
                 ki = j;
         if (ki < 0)
-            return aipc_fail(r, AIPC_E_INVALID_ARG, "unknown key '%s' (ADDRESS GATEWAY DNS DHCP METHOD)", k);
+            return aipc_fail(r, AIPC_E_INVALID_ARG, "unknown key '%s' (ADDRESS GATEWAY DNS DHCP METHOD ADDRESS6 GATEWAY6 DHCP6 SLAAC)", k);
         if (seen[ki]++)
             return aipc_fail(r, AIPC_E_INVALID_ARG, "%s given twice", k);
         if (ki == 0) {
@@ -1094,13 +1442,22 @@ static int m_profile_set(void *ctx, const AipcCaller *who, int argc, char **argv
             if (strcmp(v, "yes") && strcmp(v, "no"))
                 return aipc_fail(r, AIPC_E_INVALID_ARG, "DHCP must be yes or no");
             dhcp_key = strcmp(v, "yes") == 0;
-        } else {
-            if (strcmp(v, "static") == 0)
-                method = 1;
-            else if (strcmp(v, "dhcp") == 0)
-                method = 2;
-            else
-                return aipc_fail(r, AIPC_E_INVALID_ARG, "METHOD must be static or dhcp");
+        } else if (ki == 4) {
+            if (strcmp(v, "static") == 0) method = 1;
+            else if (strcmp(v, "dhcp") == 0) method = 2;
+            else return aipc_fail(r, AIPC_E_INVALID_ARG, "METHOD must be static or dhcp");
+        } else if (ki == 5) {
+            if (!parse_cidr6(v, &p.addr6, &p.prefix6)) return aipc_fail(r, AIPC_E_INVALID_ARG, "ADDRESS6 must be IPv6/prefix");
+            p.has_addr6 = 1;
+        } else if (ki == 6) {
+            if (inet_pton(AF_INET6, v, &p.gw6) != 1) return aipc_fail(r, AIPC_E_INVALID_ARG, "GATEWAY6 must be an IPv6 address");
+            p.has_gw6 = 1;
+        } else if (ki == 7) {
+            if (strcmp(v, "yes") && strcmp(v, "no")) return aipc_fail(r, AIPC_E_INVALID_ARG, "DHCP6 must be yes or no");
+            p.dhcp6 = strcmp(v, "yes") == 0;
+        } else if (ki == 8) {
+            if (strcmp(v, "yes") && strcmp(v, "no")) return aipc_fail(r, AIPC_E_INVALID_ARG, "SLAAC must be yes or no");
+            p.slaac = strcmp(v, "yes") == 0;
         }
     }
     if ((method == 2 && dhcp_key == 0) || (method == 1 && dhcp_key == 1))
@@ -1108,6 +1465,18 @@ static int m_profile_set(void *ctx, const AipcCaller *who, int argc, char **argv
     p.dhcp = method == 2 || dhcp_key == 1;
     if (profile_validate(&p, err, sizeof(err)) < 0)
         return aipc_fail(r, AIPC_E_INVALID_ARG, "%s", err);
+    {
+        Profile old;
+        char oe[160];
+        int rc = profile_load(nm, p.iface, &old, oe, sizeof(oe));
+
+        if (rc == 0 && old.has_wifi) {
+            p.has_wifi = 1;
+            memcpy(p.wifi_ssid, old.wifi_ssid, sizeof(p.wifi_ssid));
+            memcpy(p.wifi_psk, old.wifi_psk, sizeof(p.wifi_psk));
+            memcpy(p.wifi_country, old.wifi_country, sizeof(p.wifi_country));
+        }
+    }
     profile_render(&p, text, sizeof(text));
     if (pjoin(nm, dir, sizeof(dir), "/etc/aether/network") < 0 || pjoin(nm, path, sizeof(path), "/etc/aether/network/%s.conf", p.iface) < 0)
         return aipc_fail(r, AIPC_E_FAILED, "path too long");
@@ -1115,7 +1484,7 @@ static int m_profile_set(void *ctx, const AipcCaller *who, int argc, char **argv
         if (aperm_ensure_dir(dir, 0755, geteuid(), getegid(), err, sizeof(err)) < 0)
             return aipc_fail(r, AIPC_E_FAILED, "cannot prepare profile directory: %s", err);
     }
-    if (aperm_write_file_atomic(path, text, strlen(text), APERM_MODE_CONFIG, (uid_t)-1, (gid_t)-1, err, sizeof(err)) < 0)
+    if (aperm_write_file_atomic(path, text, strlen(text), p.has_wifi ? 0600 : APERM_MODE_CONFIG, (uid_t)-1, (gid_t)-1, err, sizeof(err)) < 0)
         return aipc_fail(r, AIPC_E_FAILED, "cannot write profile: %s", err);
     rl(r, "wrote /etc/aether/network/%s.conf", p.iface);
     rl(r, "live interfaces were not changed; the profile is applied by `aether-net up` (next boot or run it manually)");
@@ -1297,6 +1666,9 @@ static int m_diagnose(void *ctx, const AipcCaller *who, int argc, char **argv, A
 /* ------------------------------------------------------------ method table */
 
 static const AipcMethod kMethods[] = {
+    { "environment",    AIPC_ACL_ANY,  0, 0, m_environment,    "detected execution environment and evidence" },
+    { "capabilities",   AIPC_ACL_ANY,  0, 0, m_capabilities,   "live network device and driver capabilities" },
+    { "apply",          AIPC_ACL_ROOT, 0, 0, m_apply,          "apply validated network profiles using aether-net" },
     { "status",         AIPC_ACL_ANY,  0, 0, m_status,         "overall state, default route, DNS, interfaces" },
     { "interfaces",     AIPC_ACL_ANY,  0, 0, m_interfaces,     "table of interfaces" },
     { "show",           AIPC_ACL_ANY,  1, 1, m_show,           "show IFACE: details of one interface" },
@@ -1304,7 +1676,7 @@ static const AipcMethod kMethods[] = {
     { "profiles",       AIPC_ACL_ANY,  0, 0, m_profiles,       "list connection profiles" },
     { "profile",        AIPC_ACL_ANY,  1, 1, m_profile,        "profile IFACE: show one profile" },
     { "diagnose",       AIPC_ACL_ANY,  0, 0, m_diagnose,       "read-only connectivity checks" },
-    { "profile-set",    AIPC_ACL_ROOT, 2, 6, m_profile_set,    "profile-set IFACE KEY=VALUE...: write a profile" },
+    { "profile-set",    AIPC_ACL_ROOT, 2, 10, m_profile_set,    "profile-set IFACE KEY=VALUE...: write a profile" },
     { "profile-remove", AIPC_ACL_ROOT, 1, 1, m_profile_remove, "profile-remove IFACE: delete a profile" },
     { "probe",          AIPC_ACL_ROOT, 2, 2, m_probe,          "probe ADDR PORT: TCP connect test" },
 };

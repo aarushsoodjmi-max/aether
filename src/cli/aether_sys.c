@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include "aether_hwctl.h"
 #include "../boot/boot.h"
@@ -47,7 +48,14 @@ typedef struct {
 
 static void *mk_users(const char *r) { return users_new(r); }
 static void fr_users(void *c) { users_free(c); }
-static void *mk_net(const char *r) { return netmgr_new(r); }
+static void *mk_net(const char *r)
+{
+    NetMgr *nm = netmgr_new(r);
+
+    if (nm)
+        netmgr_adopt_environment(nm);      /* report the same result netd published */
+    return nm;
+}
 static void fr_net(void *c) { netmgr_free(c); }
 static void *mk_stor(const char *r) { return storage_new(r, NULL); }
 static void fr_stor(void *c) { storage_free(c); }
@@ -365,12 +373,47 @@ static int cmd_session(const char *root, int argc, char **argv)
 
 /* ------------------------------------------------------------- network / storage */
 
+static int run_netctl(int argc, char **argv)
+{
+    char *av[16];
+    pid_t pid;
+    int st = 0;
+    if (argc < 1 || argc > 13) return EX_USAGE;
+    av[0] = (char *)"/bin/aether-netctl";
+    for (int i = 0; i < argc; i++) av[i + 1] = argv[i];
+    av[argc + 1] = NULL;
+    pid = fork();
+    if (pid < 0) { perror("aether: fork"); return EX_FAIL; }
+    if (!pid) { execv(av[0], av); perror("aether: aether-netctl"); _exit(127); }
+    while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) { perror("aether: waitpid"); return EX_FAIL; }
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    return EX_FAIL;
+}
+
 static int cmd_network(const char *root, int argc, char **argv)
 {
+    static const char *const admin[] = { "wifi", "firewall", "wireguard", "openvpn", "ssh", "cert", "time", "captive" };
     const char *sub = argc > 0 ? argv[0] : "";
-    static const char *U = "aether network status | interfaces | show IFACE | events [N] | diagnose | profiles | "
-                           "profile show IFACE | profile set IFACE KEY=VALUE... | profile remove IFACE | probe ADDR PORT";
 
+    for (size_t i = 0; i < sizeof(admin) / sizeof(admin[0]); i++) {
+        if (strcmp(sub, admin[i]) != 0)
+            continue;
+        if (root[0]) {
+            fprintf(stderr, "aether: network administration is unavailable with --root; refusing to touch the host system\n");
+            return EX_USAGE;
+        }
+        return run_netctl(argc, argv);
+    }
+    if (strcmp(sub, "environment") == 0 && argc == 1)
+        return do_call(&M_NET, root, "environment", NULL, 0);
+    static const char *U = "aether network environment | capabilities | apply | status | interfaces | show IFACE | events [N] | diagnose | profiles | "
+                           "profile show IFACE | profile set IFACE KEY=VALUE... | profile remove IFACE | probe ADDR PORT | "
+                           "wifi ... | firewall apply | wireguard ... | openvpn ... | ssh ... | cert ... | time ... | captive";
+
+    if (strcmp(sub, "capabilities") == 0 && argc == 1)
+        return do_call(&M_NET, root, "capabilities", NULL, 0);
+    if (strcmp(sub, "apply") == 0 && argc == 1)
+        return do_call(&M_NET, root, "apply", NULL, 0);
     if (strcmp(sub, "status") == 0 && argc == 1)
         return do_call(&M_NET, root, "status", NULL, 0);
     if (strcmp(sub, "interfaces") == 0 && argc == 1)
@@ -752,8 +795,9 @@ void aether_sys_usage(FILE *o)
         "  group list | show NAME | create NAME [gid=N] | delete NAME --yes | add USER GROUP | remove USER GROUP\n"
         "  session list | status [ID] | open USER graphical|console|service|greeter [pid=N] [vt=N] [tty=DEV] | close ID\n"
         "          lock [ID] | unlock ID [--stdin] | terminate ID | activate ID      (ID defaults to $AETHER_SESSION for lock; `aether lock` starts the lock screen)\n"
-        "  network status | interfaces | show IFACE | events [N] | diagnose | profiles\n"
+        "  network environment | capabilities | apply | status | interfaces | show IFACE | events [N] | diagnose | profiles\n"
         "          profile show IFACE | profile set IFACE KEY=VALUE... | profile remove IFACE | probe ADDR PORT\n"
+        "          wifi | firewall apply | wireguard | openvpn | ssh | cert | time | captive      (see docs/networking.md)\n"
         "  storage devices | filesystems | mounts [--all] | status | defs | check | fstab | degraded\n"
         "          define NAME SOURCE TARGET TYPE [OPTIONS] | undefine NAME | mount NAME|/TARGET | umount NAME|/TARGET\n"
         "          mount-all | umount-all | fsck NAME|/TARGET|/dev/X [--force] [--no-repair] [--timeout SEC]\n"

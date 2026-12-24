@@ -7,6 +7,7 @@
 #   MEM=256  EXTRA="extra kernel args"   DISK=root-or-first.img  DISK2=second.img  DISK3=third.img  (virtio disks vda, vdb, vdc)
 #   INIT=aether (default)  the native C init, /init
 #   INIT=legacy            the preserved shell-script prototype, /init.legacy
+#   NET=1                  attach a QEMU user-mode network and virtio-net-pci NIC
 set -euo pipefail
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 KERNEL="$("$PROJECT/tools/kernel-path.sh")" || exit 2
@@ -26,6 +27,14 @@ esac
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
 
+net_args=()
+if [[ "${NET:-0}" == "1" ]]; then
+    net_args=(-netdev user,id=aether-net0 -device virtio-net-pci,netdev=aether-net0)
+elif [[ "${NET:-0}" != "0" ]]; then
+    echo "NET must be 0 or 1 (got '${NET}')" >&2
+    exit 2
+fi
+
 disk_args=()
 if [[ -n "${DISK:-}" ]]; then
     [[ -f "$DISK" ]] || { echo "disk image not found: $DISK" >&2; exit 1; }
@@ -41,5 +50,5 @@ done
 
 exec qemu-system-x86_64 "${accel[@]}" -m "${MEM:-256}" -nographic -no-reboot \
     -kernel "$KERNEL" -initrd "$INITRD" \
-    "${disk_args[@]}" \
+    "${disk_args[@]}" "${net_args[@]}" \
     -append "console=ttyS0 rdinit=$RDINIT panic=1 ${EXTRA:-}"

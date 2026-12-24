@@ -1,37 +1,68 @@
-# Network management (v0.3)
+# Network management (Phase 4, partial)
 
-Implemented in `src/netmgr/` (`netmgr.c` library, `netd.c` daemon). Tests: `tests/test_netmgr.c` (80 checks), `tests/integration-sys.sh`.
+Code: `src/netmgr/` (manager, `netd`, environment detection, `dnsd`), `src/net/` (`aether-net`, `aether-netctl`).
+Validation steps and evidence: [networking-validation.md](networking-validation.md).
 
-## What it is
+## Pieces
 
-`aether-netd` is an ASS service (`config/ass/services/netd.service`) serving the `netd` aipc service. It **observes** the network and manages connection **profiles**.
-It does **not** configure live networking: bringing an interface up is still `aether-net` (`packages-and-network.md`), unchanged. netd never runs `ip`, `dhclient`, `udhcpc` or a shell.
+| Program | Job |
+|---|---|
+| `aether-netd` | ASS service. Detects the environment once, reports live interfaces, edits profiles, runs `aether-net up` on `apply` (root). |
+| `aether-net` | The only bring-up engine: IPv4/IPv6 static, DHCPv4, DHCPv6 (IA_NA), SLAAC, WPA personal via `wpa_supplicant`. |
+| `aether-dnsd` | UDP caching forwarder on 127.0.0.1:53. Upstreams from `/etc/aether/resolv.upstream`, re-read when it changes. |
+| `aether-netctl` | rfkill, portal check, time, and wrappers for tools that are not in the image. |
+| `ntpd` | BusyBox NTP client service. |
 
-## Observation (all read-only, any local user)
+## Environment selection
 
-* `status`: overall state, default route, DNS servers, interface count. `interfaces`: table (name, state, MAC, MTU, addresses). `show IFACE`: one interface.
-* Sources: `/sys/class/net`, `/proc/net/route`, `getifaddrs`, `/etc/resolv.conf`. Interface names are validated before they are used in any path.
-* netd polls every 2 s; changes (link up/down, address change, default-route change) go to a ring of the last 16 events (`events [N]`). The event ring is in memory only.
-* `diagnose`: read-only checks of interface state, default route and resolver configuration, each with a hint when it fails. It sends no packets.
+`AETHER_ENV=auto|qemu|hardware` (default `auto`). To override, add `ENV=AETHER_ENV=...` to `netd.service`.
+
+`auto` uses DMI identity, the CPUID `hypervisor` flag and virtio devices:
+
+- QEMU/KVM DMI, or hypervisor flag plus virtio with no physical identity: `qemu`.
+- Physical DMI identity and no hypervisor flag: `hardware`.
+- Another hypervisor, or missing/conflicting evidence: `unknown`.
+
+An invalid override, or one that contradicts the evidence, is rejected: the result is `unknown`, the reason is
+logged, and networking still starts. `netd` publishes the result to `/run/aether/environment`; the CLI reads it
+when `netd` is not reachable. The label is information only. Interfaces, drivers and rfkill state always come
+from the live kernel, so no label can create a capability, and there are no separate QEMU and hardware code paths.
 
 ## Profiles
 
-Connection profiles are the existing `aether-net` files in `/etc/aether/network/*.conf` (`IFACE=`, `ADDRESS=`, `GATEWAY=`, `DNS=`, `DHCP=`, `METHOD=`), so `aether-net` and netd agree on one format.
-`profile-set IFACE KEY=VALUE...` (root) validates every key and value (allowed keys: ADDRESS GATEWAY DNS DHCP METHOD; see `netmgr.c` for the value rules) and writes atomically; `profile-remove IFACE` (root) deletes the file.
-Changing a profile does not change the running network; it is applied the next time `aether-net` runs.
+`/etc/aether/network/IFACE.conf`, one `KEY=VALUE` per line:
 
-## Probe
+`IFACE ADDRESS GATEWAY DHCP ADDRESS6 GATEWAY6 DHCP6 SLAAC DNS WIFI_SSID WIFI_PSK WIFI_COUNTRY`
 
-`probe ADDR PORT` (root): one non-blocking TCP connect to an **IPv4 literal** with a 2 s timeout. No name resolution, no data is sent. Root only because it makes the machine open a connection on request.
+`DNS` takes up to 3 IPv4 and 3 IPv6 servers. A file with `WIFI_PSK` must be mode 0600. `profile set` cannot
+set Wi-Fi keys (edit the file), but keeps existing ones. A 64-character PSK must be hex.
 
 ## CLI
 
 ```
-aether network status | interfaces | show IFACE | events [N] | diagnose | profiles
-aether network profile show IFACE | profile set IFACE KEY=VALUE... | profile remove IFACE | probe ADDR PORT
+aether network environment | capabilities | status | interfaces | show IFACE | events [N] | diagnose
+aether network profiles | profile show IFACE | profile set IFACE KEY=VALUE... | profile remove IFACE
+aether network apply | probe ADDR PORT | captive [HOST [PORT]]
+aether network wifi scan IFACE | connect IFACE PROFILE | disconnect IFACE | block | unblock
+aether network time zone set AREA/CITY | time rtc read|write | time sync
+aether network firewall apply | wireguard up|down P | openvpn start|stop P | ssh ... | cert ...
 ```
 
-## Limitations
+## What works in the image as built, and what does not
 
-No DHCP client, no Wi-Fi, no VPN, no firewall, no IPv6 configuration, no live interface changes, no hotplug events from the kernel (polling only), no DNS resolver of its own.
-Only QEMU/real-kernel behaviour of `sysfs` is assumed from the existing hardware layer; netd itself is **not tested in QEMU or on hardware**.
+Works without extra software: environment, inventory, profiles, static/DHCP addressing, DNS forwarding,
+NTP service, rfkill, portal check, RTC.
+
+**Needs programs the image does not ship:** Wi-Fi (`wpa_supplicant`; scan needs `iw`, which also covers the
+WPA3-only and 802.1X templates), firewall (`nft`), VPN (`wg-quick`, `openvpn`), SSH (`ssh`, `dropbear`),
+certificate management (`openssl`), verified HTTPS repositories (`curl` and a CA store), time zones
+(`/usr/share/zoneinfo`). Each needs pinned packaging before the matching roadmap item can be called done.
+`https://` repositories now fail closed without `curl`; before, BusyBox `wget` fetched them without
+certificate validation.
+
+## Other limitations
+
+- DHCP runs once (`-n -q`): leases are not renewed, and nothing re-applies after link loss or resume.
+- `apply` is not transactional (no rollback) and blocks `netd` while it runs.
+- `dnsd` is UDP only, serves one query at a time, and has no TCP fallback, DNSSEC or encryption.
+- Observation is by polling; `diagnose` sends no packets; `probe` takes IPv4 literals only.

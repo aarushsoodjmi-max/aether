@@ -37,6 +37,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "aether-netd: cannot initialise (bad --root?)\n");
         return 1;
     }
+    {
+        const AetherEnvironment *env = netmgr_environment(nm);
+        fprintf(stderr, "aether-netd: environment=%s selection=%s evidence=%s\n",
+                aether_environment_name(env->kind), env->overridden ? "override" : "auto", env->evidence);
+    }
+    netmgr_publish_environment(nm);
     memset(&d, 0, sizeof(d));
     d.name = "netd";
     d.svc = netmgr_service();

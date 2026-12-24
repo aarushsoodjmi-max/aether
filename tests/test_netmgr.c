@@ -140,19 +140,24 @@ int main(void)
 
         for (size_t i = 0; i < s->nmethods; i++) {
             const char *n = s->methods[i].name;
-            int isroot = !strcmp(n, "profile-set") || !strcmp(n, "profile-remove") || !strcmp(n, "probe");
+            int isroot = !strcmp(n, "profile-set") || !strcmp(n, "profile-remove") || !strcmp(n, "probe") || !strcmp(n, "apply");
 
             if ((s->methods[i].acl == AIPC_ACL_ROOT) != isroot)
                 ok = 0;
             isroot ? rootonly++ : any++;
         }
-        CHECK(ok && rootonly == 3 && any == 7 && strcmp(s->name, "netd") == 0, "method table: 7 read methods ACL any, 3 change methods ACL root");
+        CHECK(ok && rootonly == 4 && any == 9 && strcmp(s->name, "netd") == 0, "method table: 9 read methods ACL any, 4 change methods ACL root");
     }
 
     /* ---- empty tree */
     r = mkroot();
     nm = netmgr_new(r);
     CHECK(nm != NULL, "new: works on a tree with no sysfs at all");
+    CHECK(call(&USER, nm, "aipc1 environment") == AIPC_OK && has("environment: unknown") && has("selection: automatic"), "environment: inconclusive fixture is reported without assuming QEMU");
+    CHECK(call(&USER, nm, "aipc1 capabilities") == AIPC_OK && has("no network interfaces discovered"),
+          "capabilities: an empty fixture stays empty regardless of environment detection");
+    CHECK(call(&ROOT, nm, "aipc1 apply") == AIPC_E_FAILED && has("alternate%20root"),
+          "apply: fixture roots cannot accidentally configure the host network");
     CHECK(call(&USER, nm, "aipc1 status") == AIPC_OK && has("d state: offline (no usable network interface)") && has("d default route: none") &&
           has("d dns: none configured") && has("(none found)"), "status: empty tree is offline, nothing crashes");
     CHECK(call(&USER, nm, "aipc1 interfaces") == AIPC_OK && has("(no interfaces found)"), "interfaces: empty tree");
@@ -160,6 +165,53 @@ int main(void)
     CHECK(has("hint:"), "diagnose: failures carry a hint");
     CHECK(call(&USER, nm, "aipc1 events") == AIPC_OK && has("no network changes recorded"), "events: none yet");
     CHECK(call(&USER, nm, "aipc1 profiles") == AIPC_OK && has("absent"), "profiles: missing directory is reported, not an error");
+    netmgr_free(nm);
+
+    /* Explicit environment labels never synthesize device capabilities. */
+    r = mkroot();
+    CHECK(setenv("AETHER_ENV", "qemu", 1) == 0, "environment: set explicit QEMU test override");
+    nm = netmgr_new(r);
+    CHECK(nm != NULL && call(&USER, nm, "aipc1 environment") == AIPC_OK &&
+          has("environment: qemu") && has("explicit override"),
+          "environment: validated override is shared through the netd API");
+    CHECK(call(&USER, nm, "aipc1 capabilities") == AIPC_OK &&
+          has("no network interfaces discovered") && !has("wifi") && !has("virtio"),
+          "capabilities: QEMU override cannot enable absent network or Wi-Fi hardware");
+    netmgr_free(nm);
+    CHECK(setenv("AETHER_ENV", "hardware", 1) == 0, "environment: set explicit hardware test override");
+    nm = netmgr_new(r);
+    CHECK(nm != NULL && call(&USER, nm, "aipc1 capabilities") == AIPC_OK &&
+          has("no network interfaces discovered") && !has("wifi") && !has("ethernet"),
+          "capabilities: hardware override cannot enable absent network or Wi-Fi hardware");
+    netmgr_free(nm);
+    (void)unsetenv("AETHER_ENV");
+
+    /* Hardware inventory is driven by live kernel/sysfs evidence, not the
+     * environment label or a model-specific device list. */
+    r = mkroot();
+    nic(r, "eth0", "up\n", "1\n", 1, "0x1003\n");
+    nic(r, "wlan0", "down\n", "0\n", 1, "0x1002\n");
+    put(r, "sys/class/dmi/id/sys_vendor", "HP\n");
+    put(r, "sys/class/dmi/id/product_name", "HP EliteBook Folio 1040 G3\n");
+    put(r, "proc/cpuinfo", "processor : 0\nflags : fpu sse2\n");
+    put(r, "sys/class/rfkill/rfkill0/type", "wlan\n");
+    put(r, "sys/class/rfkill/rfkill0/name", "phy0\n");
+    put(r, "sys/class/rfkill/rfkill0/soft", "0\n");
+    put(r, "sys/class/rfkill/rfkill0/hard", "1\n");
+    snprintf(path, sizeof(path), "%s/sys/class/net/wlan0/wireless", r);
+    (void)mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/sys/class/net/wlan0/device", r);
+    (void)mkdir(path, 0755);
+    snprintf(path, sizeof(path), "%s/sys/class/net/wlan0/device/driver", r);
+    (void)symlink("/sys/bus/pci/drivers/iwlwifi", path);
+    nm = netmgr_new(r);
+    CHECK(nm != NULL && call(&USER, nm, "aipc1 environment") == AIPC_OK &&
+          has("environment: hardware"),
+          "hardware: ordinary HP laptop DMI is detected without a hypervisor flag");
+    CHECK(call(&USER, nm, "aipc1 capabilities") == AIPC_OK &&
+          has("eth0: ethernet") && has("wlan0: wifi") && has("driver=iwlwifi") &&
+          has("rfkill rfkill0: type=wlan name=phy0 soft_blocked=no hard_blocked=yes"),
+          "hardware: Ethernet, Wi-Fi driver and actual rfkill block state are discovered from sysfs");
     netmgr_free(nm);
 
     /* ---- healthy tree */
@@ -170,6 +222,8 @@ int main(void)
           "status: online; /proc/net/route little-endian gateway decoded; IPv6 nameserver ignored");
     CHECK(call(&USER, nm, "aipc1 interfaces") == AIPC_OK && has("IFACE") && has("ethernet") && has("52:54:00:12:34:56") && has("loopback") && has("127.0.0.1/8"),
           "interfaces: table lists type, MAC and addresses");
+    CHECK(call(&USER, nm, "aipc1 capabilities") == AIPC_OK && has("eth0: ethernet") && has("driver=unknown") && has("carrier=yes"),
+          "capabilities: reports live media, driver availability and carrier without inferring hardware");
     CHECK(call(&USER, nm, "aipc1 show eth0") == AIPC_OK && has("d interface: eth0") && has("d carrier: yes") && has("d mtu: 1500") && has("d speed: 1000 Mb/s") &&
           has("d ipv4: 10.0.2.15/24") && has("d link flaps: 0") && has("d profile: none"), "show: full detail for one interface");
     CHECK(call(&USER, nm, "aipc1 show lo") == AIPC_OK && has("d type: loopback") && has("d speed: unknown"), "show: loopback, speed unknown");
@@ -177,7 +231,7 @@ int main(void)
     CHECK(call(&USER, nm, "aipc1 show a%2Fb") == AIPC_E_INVALID_ARG && call(&USER, nm, "aipc1 show ..") == AIPC_E_INVALID_ARG &&
           call(&USER, nm, "aipc1 show eth0%3A1") == AIPC_E_INVALID_ARG && call(&USER, nm, "aipc1 show") == AIPC_E_INVALID_ARG, "show: invalid names and missing argument rejected");
     CHECK(call(&USER, nm, "aipc1 diagnose") == AIPC_OK && has("[ OK ] interfaces") && has("[ OK ] link: up: eth0") && has("[ OK ] address") && has("[ OK ] route: default route via 10.0.2.2 dev eth0") &&
-          has("[ OK ] resolver: 2 nameserver(s)") && has("result: healthy (6 ok, 0 warning, 0 failed)"), "diagnose: healthy network");
+          has("[ OK ] resolver: 3 nameserver(s)") && has("result: healthy (6 ok, 0 warning, 0 failed)"), "diagnose: healthy network");
 
     /* snapshot (the healthy tree has run/aether because it carries the addrs file) */
     snprintf(path, sizeof(path), "%s/run/aether/network.state", r);
@@ -269,9 +323,9 @@ int main(void)
     put(r, "proc/net/route", "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nppp0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\n");
     call(&USER, nm, "aipc1 status");
     CHECK(has("d default route: dev ppp0"), "route: on-link default route (no gateway) reported by device");
-    put(r, "etc/resolv.conf", "nameserver 1.1.1.1\nnameserver\nnameserverx 9.9.9.9\nnameserver 999.1.1.1\nnameserver 8.8.8.8 extra\n  nameserver  8.8.4.4  \n");
+    put(r, "etc/resolv.conf", "nameserver 1.1.1.1\nnameserver\nnameserverx 9.9.9.9\nnameserver 999.1.1.1\nnameserver 8.8.8.8 extra\n  nameserver  8.8.4.4  \nnameserver 2001:4860:4860::8888\n");
     call(&USER, nm, "aipc1 status");
-    CHECK(has("d dns: 1.1.1.1, 8.8.4.4"), "resolv.conf: only well-formed IPv4 nameserver lines count");
+    CHECK(has("d dns: 1.1.1.1, 8.8.4.4, 2001:4860:4860::8888"), "resolv.conf: well-formed IPv4 and IPv6 nameservers count");
     netmgr_free(nm);
 
     /* ---- hostile / garbage sysfs content */
@@ -332,6 +386,12 @@ int main(void)
     CHECK(call(&USER, nm, "aipc1 profile eth0") == AIPC_OK && has("d method: dhcp"), "profile: dhcp profile");
     CHECK(call(&ROOT, nm, "aipc1 profile-set eth0 DHCP=yes") == AIPC_OK && call(&ROOT, nm, "aipc1 profile-set eth0 DHCP=no ADDRESS=10.0.2.15/24 METHOD=static") == AIPC_OK,
           "profile-set: DHCP=yes and DHCP=no/METHOD=static spellings");
+    CHECK(call(&ROOT, nm, "aipc1 profile-set eth0 ADDRESS6=2001:db8::10/64 GATEWAY6=2001:db8::1 SLAAC=yes") == AIPC_OK &&
+          call(&USER, nm, "aipc1 profile eth0") == AIPC_OK && has("d method: static"),
+          "profile-set: static IPv6 and SLAAC profile accepted and readable");
+    CHECK(call(&ROOT, nm, "aipc1 profile-set eth0 DHCP6=yes SLAAC=yes") == AIPC_OK &&
+          call(&USER, nm, "aipc1 profile eth0") == AIPC_OK,
+          "profile-set: DHCPv6 plus SLAAC accepted");
 
     /* validation: nothing may be written for any of these */
     {
@@ -352,6 +412,9 @@ int main(void)
             "aipc1 profile-set eth0 METHOD=static",
             "aipc1 profile-set eth0 METHOD=wifi",
             "aipc1 profile-set eth0 DHCP=maybe",
+            "aipc1 profile-set eth0 ADDRESS6=2001:db8::1/129",
+            "aipc1 profile-set eth0 GATEWAY6=bad",
+            "aipc1 profile-set eth0 DHCP6=yes ADDRESS6=2001:db8::1/64",
             "aipc1 profile-set eth0 SSID=home",                              /* unknown key */
             "aipc1 profile-set eth0 ADDRESS=10.0.2.15/24 ADDRESS=10.0.2.16/24", /* duplicate */
             "aipc1 profile-set eth0 notakeyvalue",
@@ -373,7 +436,7 @@ int main(void)
                 allbad = 0;
             }
         }
-        CHECK(allbad, "profile-set: 25 invalid requests all rejected with invalid-arg");
+        CHECK(allbad, "profile-set: invalid requests all rejected with invalid-arg");
         CHECK(stat(path, &st) != 0, "profile-set: rejected requests wrote nothing");
         snprintf(buf, sizeof(buf), "%s/etc/passwd", r);
         CHECK(stat(buf, &st) != 0, "profile-set: path-traversal interface name created nothing outside the profile directory");
@@ -402,6 +465,11 @@ int main(void)
     CHECK(call(&USER, nm, "aipc1 profile eth0") == AIPC_E_FAILED, "profile: unknown key in file refused (same as aether-net)");
     put(r, "etc/aether/network/eth0.conf", "IFACE=eth0\nADDRESS=10.0.2.15/24\nADDRESS=10.0.2.16/24\n");
     CHECK(call(&USER, nm, "aipc1 profile eth0") == AIPC_E_FAILED, "profile: duplicate key in file refused");
+    put(r, "etc/aether/network/eth0.conf", "IFACE=eth0\nDHCP=yes\nWIFI_SSID=LabNet\nWIFI_PSK=correcthorsebattery\nWIFI_COUNTRY=IN\n");
+    chmod(path, 0600);
+    CHECK(call(&USER, nm, "aipc1 profile eth0") == AIPC_OK && has("wifi: LabNet") && !has("correcthorsebattery"), "profile: Wi-Fi profile is readable without disclosing PSK");
+    chmod(path, 0644);
+    CHECK(call(&USER, nm, "aipc1 profile eth0") == AIPC_E_FAILED && has("mode%200600"), "profile: world-readable Wi-Fi PSK is refused");
     put(r, "etc/aether/network/eth0.conf", "# c\n\n  IFACE = eth0  \n ADDRESS =10.0.2.15/24\n  GATEWAY= 10.0.2.2\nDNS=1.1.1.1 , 8.8.8.8\n");
     CHECK(call(&USER, nm, "aipc1 profile eth0") == AIPC_OK && has("d gateway: 10.0.2.2") && has("d dns: 8.8.8.8"), "profile: comments, blank lines and spaces tolerated like aether-net");
     {
@@ -431,8 +499,9 @@ int main(void)
     call(&ROOT, nm, "aipc1 profile-set eth0 METHOD=dhcp");
     CHECK(call(&USER, nm, "aipc1 profile-remove eth0") == AIPC_E_DENIED && stat(path, &st) == 0, "acl: profile-remove denied and the file survives");
     CHECK(call(&USER, nm, "aipc1 probe 127.0.0.1 80") == AIPC_E_DENIED, "acl: probe denied for uid 1000");
+    CHECK(call(&USER, nm, "aipc1 apply") == AIPC_E_DENIED, "acl: live profile apply denied for uid 1000");
     {
-        static const char *const reads[] = { "status", "interfaces", "show eth0", "events", "profiles", "profile eth0", "diagnose", "ping", "methods" };
+        static const char *const reads[] = { "status", "interfaces", "capabilities", "show eth0", "events", "profiles", "profile eth0", "diagnose", "ping", "methods" };
         int ok = 1;
 
         for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
@@ -446,14 +515,66 @@ int main(void)
         }
         CHECK(ok, "acl: every read method (and the built-ins) works for uid 1000");
     }
-    CHECK(call(&USER, nm, "aipc1 methods") == AIPC_OK && has("d profile-set root") && has("d status any"), "acl: `methods` advertises the ACL of each method");
+    CHECK(call(&USER, nm, "aipc1 methods") == AIPC_OK && has("d profile-set root") && has("d apply root") && has("d capabilities any") && has("d status any"), "acl: `methods` advertises the ACL of each method");
+    netmgr_free(nm);
+
+    /* ---- IPv6 observation */
+    r = good_root();
+    put(r, "run/aether/addrs", "lo 127.0.0.1/8\neth0 2001:db8::10/64\n");
+    put(r, "proc/net/route", kRouteHdr);
+    put(r, "proc/net/ipv6_route",
+        "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000010 00000000 00000000 00000001 eth0\n");
+    nm = netmgr_new(r);
+    CHECK(call(&USER, nm, "aipc1 status") == AIPC_OK && has("via fe80::1 dev eth0") && has("2001:db8::10/64"),
+          "IPv6: interface address and default route are observed");
+    netmgr_free(nm);
+
+    /* ---- rewriting IP settings keeps stored Wi-Fi credentials, and keeps them private */
+    r = mkroot();
+    put(r, "etc/aether/network/wlan0.conf", "IFACE=wlan0\nDHCP=yes\nWIFI_SSID=LabNet\nWIFI_PSK=correcthorsebattery\n");
+    snprintf(path, sizeof(path), "%s/etc/aether/network/wlan0.conf", r);
+    (void)chmod(path, 0600);
+    nm = netmgr_new(r);
+    {
+        struct stat ws;
+        char wb[1024] = "";
+        FILE *wf;
+
+        CHECK(call(&ROOT, nm, "aipc1 profile-set wlan0 DHCP=yes DHCP6=yes") == AIPC_OK, "wifi: profile-set on a Wi-Fi profile");
+        wf = fopen(path, "r");
+        if (wf) {
+            size_t n = fread(wb, 1, sizeof(wb) - 1, wf);
+            wb[n] = '\0';
+            fclose(wf);
+        }
+        CHECK(strstr(wb, "WIFI_SSID=LabNet\n") && strstr(wb, "WIFI_PSK=correcthorsebattery\n") && stat(path, &ws) == 0 &&
+              (ws.st_mode & 0777) == 0600, "wifi: credentials survive the rewrite and the file stays 0600");
+    }
+    netmgr_free(nm);
+
+    /* ---- a bad override is rejected but does not stop networking; netd's record is shared */
+    r = mkroot();
+    (void)setenv("AETHER_ENV", "bogus", 1);
+    nm = netmgr_new(r);
+    CHECK(nm && call(&USER, nm, "aipc1 environment") == AIPC_OK && has("environment: unknown") && has("rejected"),
+          "environment: invalid override rejected, manager still starts");
+    netmgr_free(nm);
+    (void)setenv("AETHER_ENV", "qemu", 1);
+    nm = netmgr_new(r);
+    netmgr_publish_environment(nm);
+    netmgr_free(nm);
+    (void)unsetenv("AETHER_ENV");
+    nm = netmgr_new(r);
+    netmgr_adopt_environment(nm);
+    CHECK(call(&USER, nm, "aipc1 environment") == AIPC_OK && has("environment: qemu") && has("explicit override"),
+          "environment: a second process reports the record netd published");
     netmgr_free(nm);
 
     /* ---- probe */
     r = mkroot();
     nm = netmgr_new(r);
     {
-        unsigned short port;
+        unsigned short port = 0;
         int lfd = listener(&port), spare;
         char rq[100];
         long long t0;
